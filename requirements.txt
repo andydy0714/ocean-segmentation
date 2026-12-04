@@ -1,0 +1,9 @@
+# 先安裝 PyTorch（依 CUDA 版本選擇，本專案使用 cu126）：
+# pip install torch==2.14.1 torchvision==0.29.1 --index-url https://download.pytorch.org/whl/cu126
+#
+# 再安裝其餘套件：
+# pip install -r requirements.txt
+
+opencv-python>=4.10
+numpy>=1.26
+pillow>=10.0

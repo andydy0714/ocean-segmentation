@@ -1,0 +1,38 @@
+# ===== Python =====
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# ===== 虛擬環境（絕對不要推送）=====
+.venv/
+venv/
+env/
+
+# ===== 資料（影片、影像、標註、遮罩：檔案大且可能含隱私）=====
+data/*
+!data/*/
+data/**/*
+!data/**/.gitkeep
+
+# ===== 模型權重 =====
+models/*
+!models/.gitkeep
+
+# ===== 推論輸出 =====
+outputs/*
+!outputs/.gitkeep
+
+# ===== 文件（依需求不推送）=====
+*.md
+
+# ===== 編輯器與系統 =====
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log
+
+# ===== 可能的敏感設定 =====
+.claude/settings.local.json
+.env
