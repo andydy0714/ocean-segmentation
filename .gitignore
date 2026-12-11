@@ -24,10 +24,13 @@ outputs/*
 !outputs/.gitkeep
 
 # ===== 文件（依需求不推送）=====
-*.md
+程式導讀.md
+技術路綫.md
+
 
 # ===== 編輯器與系統 =====
-.vscode/
+.vscode/*
+!.vscode/extensions.json
 .idea/
 .DS_Store
 Thumbs.db
