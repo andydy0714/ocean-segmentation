@@ -19,15 +19,100 @@ import numpy as np
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 from config import (
+    ANNOTATIONS_DIR,
+    BACKGROUND_LABELS,
     CLASS_COLORS,
     CLASS_NAMES,
     DEFAULT_CONF,
     DEFAULT_IMGSZ,
     DEFAULT_WEIGHTS,
+    IGNORE_LABELS,
+    LABEL_TO_CLASS,
     OUTPUTS_DIR,
 )
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff"}
+
+def polygon_iou(poly_a, poly_b):
+    """兩個凸四邊形的實際重疊 IoU（旋轉框）。"""
+    pa = np.asarray(poly_a, dtype=np.float32).reshape(-1, 2)
+    pb = np.asarray(poly_b, dtype=np.float32).reshape(-1, 2)
+    area_a = float(abs(cv2.contourArea(pa)))
+    area_b = float(abs(cv2.contourArea(pb)))
+    if area_a <= 0.0 or area_b <= 0.0:
+        return 0.0
+    try:
+        inter, _ = cv2.intersectConvexConvex(pa, pb)
+    except cv2.error:
+        return 0.0
+    inter = float(inter)
+    uni = area_a + area_b - inter
+    return inter / uni if uni > 0.0 else 0.0
+
+
+def load_gt_boxes(json_path):
+    """讀 LabelMe JSON，轉成真值旋轉框（4x2 角點），忽略 ocean / sky / ignore。"""
+    from labelme_to_obb import shape_to_obb
+
+    data = json.loads(Path(json_path).read_text(encoding="utf-8"))
+    boxes = []
+    for shape in data.get("shapes", []):
+        key = str(shape.get("label", "")).strip().lower()
+        if key in BACKGROUND_LABELS or key in IGNORE_LABELS:
+            continue
+        if key not in LABEL_TO_CLASS:
+            continue
+        box = shape_to_obb(shape)
+        if box is None:
+            continue
+        if abs(cv2.contourArea(box)) < 1:
+            continue
+        boxes.append(box)
+    return boxes
+
+
+def eval_precision(objects, gt_boxes):
+    """以最終畫出的框對真值旋轉框評估（不看類別、不限一對一）。
+
+    命中條件：預測框的中心點落在任何一個真值旋轉框內。
+    回傳 (tp, fp)。
+    """
+    tp = 0
+    fp = 0
+    gt_polys = [np.asarray(gt, dtype=np.float32).reshape(-1, 2)
+                for gt in gt_boxes]
+    for obj in sorted(objects, key=lambda o: o["score"], reverse=True):
+        poly = obj.get("polygon")
+        if poly is None:
+            x1, y1, x2, y2 = obj["box"]
+            poly = [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]
+        pts = np.asarray(poly, dtype=np.float32).reshape(-1, 2)
+        cx, cy = (float(v) for v in pts.mean(axis=0))
+        hit = any(cv2.pointPolygonTest(gt_poly, (cx, cy), False) >= 0
+                  for gt_poly in gt_polys)
+        if hit:
+            tp += 1
+        else:
+            fp += 1
+    return tp, fp
+
+
+def nms_objects(objects, iou_thr):
+    """所有類別共用：依分數由高到低，同類別重疊超過 iou_thr 的框只留最高分的那個。"""
+    kept = []
+    for obj in sorted(objects, key=lambda o: o["score"], reverse=True):
+        poly = obj.get("polygon")
+        suppressed = False
+        if poly is not None:
+            for k in kept:
+                if k["class_id"] != obj["class_id"] or k.get("polygon") is None:
+                    continue
+                if polygon_iou(poly, k["polygon"]) > iou_thr:
+                    suppressed = True
+                    break
+        if not suppressed:
+            kept.append(obj)
+    return kept
 
 
 def parse_classes(text):
@@ -189,12 +274,12 @@ def process_image(model, path, args):
 
                 if found == 0:
                     # 0 物件：直接跳過，不寫任何檔案
-                    return 0, time.perf_counter() - t_start, True
+                    return 0, time.perf_counter() - t_start, True, []
 
     img = cv2.imread(str(path))
     if img is None:
         print(f"  [跳過] 讀不到：{path.name}")
-        return 0, 0.0, False
+        return 0, 0.0, False, None
     H, W = img.shape[:2]
 
     results = model.predict(
@@ -239,6 +324,7 @@ def process_image(model, path, args):
                 "area": area,
                 "score": round(float(score), 4),
             })
+        objects = nms_objects(objects, args.iou)
     else:
         # 備援：舊的軸對齊偵測權重
         boxes = getattr(r, "boxes", None)
@@ -297,7 +383,7 @@ def process_image(model, path, args):
                 "prefiltered": False,
             }, f, ensure_ascii=False, indent=2)
 
-    return len(objects), elapsed, prefiltered
+    return len(objects), elapsed, prefiltered, objects
 
 
 def iter_images(path):
@@ -317,7 +403,8 @@ def main():
     ap.add_argument("--imgsz", type=int, default=DEFAULT_IMGSZ)
     ap.add_argument("--conf", type=float, default=DEFAULT_CONF,
                     help="全部類別的基本置信度門檻")
-    ap.add_argument("--iou", type=float, default=0.7, help="NMS IoU 門檻")
+    ap.add_argument("--iou", type=float, default=0.5,
+                    help="NMS IoU 門檻（所有類別共用；重疊超過此值的同類別框只留最高分）")
     ap.add_argument("--min-area", type=int, default=0, help="旋轉框最小面積")
     ap.add_argument("--max-det", type=int, default=300, help="每張最多幾個框")
     ap.add_argument("--device", default="0", help="0 = GPU，cpu = CPU")
@@ -340,6 +427,8 @@ def main():
     ap.add_argument("--prefilter-reduce", type=int, default=8,
                     choices=[1, 2, 4, 8],
                     help="縮圖解碼倍率：1/2、1/4、1/8（預設 8；不支援 1/12）")
+    ap.add_argument("--annotations", default=str(ANNOTATIONS_DIR),
+                    help="LabelMe JSON 資料夾；用來算最終畫出框的 Precision（給空字串則不算）")
     args = ap.parse_args()
 
     if not args.image and not args.dir:
@@ -379,15 +468,27 @@ def main():
 
     args.base_conf = min([args.conf] + list(args.class_thr.values()))
 
+    gt_index = {}
+    if args.annotations:
+        ann_dir = Path(args.annotations)
+        if ann_dir.is_dir():
+            for jf in ann_dir.rglob("*.json"):
+                gt_index[jf.stem] = jf
+        else:
+            print(f"找不到標註資料夾：{ann_dir}")
+
     total_boxes = 0
     total_time = 0.0
     gate_count = 0
     gate_time = 0.0
     full_count = 0
     full_time = 0.0
+    tp_total = 0
+    fp_total = 0
+    eval_images = 0
     n = len(images)
     for idx, p in enumerate(images, 1):
-        count, dt, prefiltered = process_image(model, p, args)
+        count, dt, prefiltered, objects = process_image(model, p, args)
         total_boxes += count
         total_time += dt
         if prefiltered:
@@ -396,6 +497,14 @@ def main():
         else:
             full_count += 1
             full_time += dt
+
+        if objects is not None and p.stem in gt_index:
+            gt_boxes = load_gt_boxes(gt_index[p.stem])
+            tp, fp = eval_precision(objects, gt_boxes)
+            tp_total += tp
+            fp_total += fp
+            eval_images += 1
+
         suffix = "（快速篩選）" if prefiltered else ""
         print(f"[{idx}/{n}] {p.name}: {count} 個物件, {dt * 1000:.0f} ms{suffix}")
 
@@ -411,6 +520,23 @@ def main():
         print(f"輸出：{args.out}")
     else:
         print("未指定 --out，沒有寫入任何檔案。")
+
+    if eval_images > 0:
+        print("\n框 Precision（預測框中心落在真值框內算命中、不看類別，"
+              "以最終畫出的框為準）：")
+        if tp_total + fp_total > 0:
+            print(f"  Precision = {tp_total} / ({tp_total} + {fp_total}) = "
+                  f"{tp_total / (tp_total + fp_total):.4f}"
+                  f"（TP={tp_total}，FP={fp_total}，已評估 {eval_images} 張有標註的圖）")
+        else:
+            print(f"  無預測框，無法計算（已評估 {eval_images} 張有標註的圖）")
+        thr_text = ", ".join(f"{CLASS_NAMES[c]}={v:g}"
+                             for c, v in sorted(args.class_thr.items()))
+        print(f"  （已套用 conf={args.conf:g}、iou={args.iou:g}"
+              + (f"、class-thr={thr_text}" if thr_text else "")
+              + "）")
+    elif args.annotations:
+        print("\n框 Precision：無可比對的標註 JSON（略過）。")
 
 
 if __name__ == "__main__":

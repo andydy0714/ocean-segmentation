@@ -1,0 +1,385 @@
+#include <jni.h>
+#include <android/bitmap.h>
+#include <android/asset_manager.h>
+#include <android/asset_manager_jni.h>
+#include <android/log.h>
+
+#include <ncnn/net.h>
+#include <ncnn/cpu.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#define LOG_TAG "OceanSeg"
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
+
+static ncnn::Net g_gate;
+static ncnn::Net g_full;
+
+static const int GATE_SIZE = 480;
+static const int FULL_SIZE = 1280;
+static const int NUM_CLASSES = 5;
+
+static const char* CLASS_NAMES[NUM_CLASSES] = {"fish", "boat", "bird", "net", "other"};
+static const float CLASS_THRESHOLDS[NUM_CLASSES] = {0.5f, 0.5f, 0.5f, 0.35f, 0.5f};
+
+struct Letterbox {
+    float scale;
+    int pad_x;
+    int pad_y;
+    int rw;
+    int rh;
+};
+
+struct Box {
+    int cls;
+    float score;
+    float x[4];
+    float y[4];
+    float ax1, ay1, ax2, ay2;
+};
+
+static inline float probability(float v) {
+    // 模型通常已輸出 sigmoid 後的 0~1；若收到的是 logits 則再轉一次
+    if (v >= 0.0f && v <= 1.0f) return v;
+    return 1.0f / (1.0f + expf(-v));
+}
+
+static int anchor_count(const ncnn::Mat& out) {
+    if (out.dims == 2) {
+        if (out.h == 10) return out.w;
+        if (out.w == 10) return out.h;
+        return out.w;
+    }
+    if (out.dims == 3) {
+        if (out.c == 10) return out.w * out.h;
+        if (out.h == 10) return out.w;
+        if (out.w == 10) return out.h;
+    }
+    return out.w * out.h;
+}
+
+static float out_get(const ncnn::Mat& out, int ch, int i) {
+    // ch = 0..9（4 個框參數、5 個類別、1 個角度）
+    if (out.dims == 2) {
+        if (out.h == 10) return out.row(ch)[i];
+        if (out.w == 10) return out.row(i)[ch];
+    } else if (out.dims == 3) {
+        if (out.c == 10) return out.channel(ch)[i];
+        if (out.h == 10) return out.channel(0).row(ch)[i];
+        if (out.w == 10) return out.channel(0).row(i)[ch];
+    }
+    return 0.0f;
+}
+
+static ncnn::Mat preprocess(JNIEnv* env, jobject bitmap, int target, Letterbox& lb) {
+    AndroidBitmapInfo info;
+    if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS) {
+        return ncnn::Mat();
+    }
+    if (info.format != ANDROID_BITMAP_FORMAT_RGBA_8888) {
+        return ncnn::Mat();
+    }
+
+    void* pixels = nullptr;
+    if (AndroidBitmap_lockPixels(env, bitmap, &pixels) != 0 || pixels == nullptr) {
+        return ncnn::Mat();
+    }
+
+    int w = static_cast<int>(info.width);
+    int h = static_cast<int>(info.height);
+    const unsigned char* src = static_cast<const unsigned char*>(pixels);
+
+    std::vector<unsigned char> tight;
+    if (info.stride != static_cast<uint32_t>(w * 4)) {
+        tight.resize(static_cast<size_t>(w) * h * 4);
+        for (int y = 0; y < h; ++y) {
+            memcpy(&tight[static_cast<size_t>(y) * w * 4],
+                   src + static_cast<size_t>(y) * info.stride,
+                   static_cast<size_t>(w) * 4);
+        }
+        src = tight.data();
+    }
+
+    lb.scale = std::min(static_cast<float>(target) / w, static_cast<float>(target) / h);
+    lb.rw = static_cast<int>(roundf(w * lb.scale));
+    lb.rh = static_cast<int>(roundf(h * lb.scale));
+    lb.pad_x = (target - lb.rw) / 2;
+    lb.pad_y = (target - lb.rh) / 2;
+
+    ncnn::Mat resized = ncnn::Mat::from_pixels_resize(
+        src, ncnn::Mat::PIXEL_RGBA2RGB, w, h, lb.rw, lb.rh);
+    AndroidBitmap_unlockPixels(env, bitmap);
+
+    float norm[3] = {1.0f / 255.0f, 1.0f / 255.0f, 1.0f / 255.0f};
+    resized.substract_mean_normalize(nullptr, norm);
+
+    ncnn::Mat in(target, target, 3);
+    in.fill(114.0f / 255.0f);
+    for (int c = 0; c < 3; ++c) {
+        for (int y = 0; y < lb.rh; ++y) {
+            float* dst = in.channel(c).row(lb.pad_y + y) + lb.pad_x;
+            const float* src_row = resized.channel(c).row(y);
+            memcpy(dst, src_row, static_cast<size_t>(lb.rw) * sizeof(float));
+        }
+    }
+    return in;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_ocean_segmentation_MainActivity_nativeInit(
+        JNIEnv* env, jclass clazz, jobject asset_manager) {
+    AAssetManager* mgr = AAssetManager_fromJava(env, asset_manager);
+    if (mgr == nullptr) return JNI_FALSE;
+
+    // CPU 調校：優先使用大核、開啟硬體支援的 FP16 加速
+    int cpu_count = ncnn::get_cpu_count();
+    int big_count = ncnn::get_big_cpu_count();
+    int max_threads = cpu_count > 0 ? std::min(cpu_count, 8) : 4;
+    int threads = max_threads;
+    int powersave = 0;
+    if (big_count > 0 && big_count < cpu_count) {
+        if (ncnn::set_cpu_powersave(2) == 0) {
+            powersave = 2;  // 只用大核
+            threads = std::min(big_count, 8);
+        }
+    }
+    if (threads < 1) threads = 1;
+
+    bool fp16 = ncnn::cpu_support_arm_asimdhp() || ncnn::cpu_support_x86_f16c();
+
+    g_gate.opt.num_threads = threads;
+    g_full.opt.num_threads = threads;
+    g_gate.opt.use_vulkan_compute = false;
+    g_full.opt.use_vulkan_compute = false;
+    g_gate.opt.use_fp16_packed = fp16;
+    g_full.opt.use_fp16_packed = fp16;
+    g_gate.opt.use_fp16_storage = fp16;
+    g_full.opt.use_fp16_storage = fp16;
+    g_gate.opt.use_fp16_arithmetic = fp16;
+    g_full.opt.use_fp16_arithmetic = fp16;
+
+    LOGI("cpu=%d big=%d threads=%d powersave=%d fp16=%d",
+         cpu_count, big_count, threads, powersave, fp16 ? 1 : 0);
+
+    int r1 = g_gate.load_param(mgr, "gate_480/model.ncnn.param");
+    int r2 = g_gate.load_model(mgr, "gate_480/model.ncnn.bin");
+    int r3 = g_full.load_param(mgr, "full_1280/model.ncnn.param");
+    int r4 = g_full.load_model(mgr, "full_1280/model.ncnn.bin");
+    LOGI("load gate %d/%d full %d/%d", r1, r2, r3, r4);
+    return (r1 == 0 && r2 == 0 && r3 == 0 && r4 == 0) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_ocean_segmentation_MainActivity_nativeGate(
+        JNIEnv* env, jclass clazz, jobject bitmap) {
+    Letterbox lb;
+    ncnn::Mat in = preprocess(env, bitmap, GATE_SIZE, lb);
+    if (in.empty()) return -1;
+
+    ncnn::Extractor ex = g_gate.create_extractor();
+    ex.input("in0", in);
+    ncnn::Mat out;
+    if (ex.extract("out0", out) != 0) return -2;
+
+    int n = anchor_count(out);
+    int count = 0;
+    for (int i = 0; i < n; ++i) {
+        float best = 0.0f;
+        for (int c = 0; c < NUM_CLASSES; ++c) {
+            float v = probability(out_get(out, 4 + c, i));
+            if (v > best) best = v;
+        }
+        if (best >= 0.01f) ++count;
+    }
+    return count;
+}
+
+// 所有類別共用 NMS：重疊超過此值的同類別框只留最高分
+static const float DEFAULT_NMS_IOU = 0.5f;
+
+struct Pt {
+    float x;
+    float y;
+};
+
+static float poly_area(const std::vector<Pt>& p) {
+    float a = 0.0f;
+    for (size_t i = 0; i < p.size(); ++i) {
+        const Pt& c = p[i];
+        const Pt& n = p[(i + 1) % p.size()];
+        a += c.x * n.y - n.x * c.y;
+    }
+    return fabsf(a) * 0.5f;
+}
+
+static std::vector<Pt> box_poly(const Box& b) {
+    std::vector<Pt> p(4);
+    for (int i = 0; i < 4; ++i) {
+        p[i] = {b.x[i], b.y[i]};
+    }
+    float signed_area = 0.0f;
+    for (int i = 0; i < 4; ++i) {
+        signed_area += p[i].x * p[(i + 1) % 4].y - p[(i + 1) % 4].x * p[i].y;
+    }
+    if (signed_area < 0.0f) {
+        std::reverse(p.begin(), p.end());
+    }
+    return p;
+}
+
+static inline float edge_side(const Pt& a, const Pt& b, const Pt& p) {
+    return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+}
+
+// Sutherland-Hodgman：用 clip 凸多邊形的每條邊裁切 subject 凸多邊形
+static std::vector<Pt> clip_polygon(std::vector<Pt> subject, const std::vector<Pt>& clip) {
+    for (size_t i = 0; i < clip.size() && !subject.empty(); ++i) {
+        const Pt& a = clip[i];
+        const Pt& b = clip[(i + 1) % clip.size()];
+        std::vector<Pt> input = subject;
+        subject.clear();
+        for (size_t j = 0; j < input.size(); ++j) {
+            const Pt& cur = input[j];
+            const Pt& prev = input[(j + input.size() - 1) % input.size()];
+            float d_cur = edge_side(a, b, cur);
+            float d_prev = edge_side(a, b, prev);
+            bool cur_in = d_cur >= 0.0f;
+            bool prev_in = d_prev >= 0.0f;
+            if (cur_in != prev_in) {
+                float denom = d_prev - d_cur;
+                float t = fabsf(denom) > 1e-12f ? d_prev / denom : 0.0f;
+                subject.push_back({prev.x + t * (cur.x - prev.x),
+                                   prev.y + t * (cur.y - prev.y)});
+            }
+            if (cur_in) {
+                subject.push_back(cur);
+            }
+        }
+    }
+    return subject;
+}
+
+// 旋轉框（四邊形）實際 IoU，避免軸對齊外框誤判重疊
+static float polygon_iou(const Box& a, const Box& b) {
+    std::vector<Pt> pa = box_poly(a);
+    std::vector<Pt> pb = box_poly(b);
+    float area_a = poly_area(pa);
+    float area_b = poly_area(pb);
+    if (area_a <= 0.0f || area_b <= 0.0f) return 0.0f;
+
+    std::vector<Pt> inter = clip_polygon(pa, pb);
+    float inter_area = inter.size() >= 3 ? poly_area(inter) : 0.0f;
+    float uni = area_a + area_b - inter_area;
+    return uni > 0.0f ? inter_area / uni : 0.0f;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_ocean_segmentation_MainActivity_nativeDetect(
+        JNIEnv* env, jclass clazz, jobject bitmap) {
+    AndroidBitmapInfo info;
+    if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS) {
+        return env->NewStringUTF("{\"objects\":[],\"error\":\"bitmap\"}");
+    }
+    int orig_w = static_cast<int>(info.width);
+    int orig_h = static_cast<int>(info.height);
+
+    Letterbox lb;
+    ncnn::Mat in = preprocess(env, bitmap, FULL_SIZE, lb);
+    if (in.empty()) {
+        return env->NewStringUTF("{\"objects\":[],\"error\":\"preprocess\"}");
+    }
+
+    ncnn::Extractor ex = g_full.create_extractor();
+    ex.input("in0", in);
+    ncnn::Mat out;
+    if (ex.extract("out0", out) != 0) {
+        return env->NewStringUTF("{\"objects\":[],\"error\":\"extract\"}");
+    }
+
+    int n = anchor_count(out);
+    std::vector<Box> boxes;
+    boxes.reserve(128);
+
+    for (int i = 0; i < n; ++i) {
+        int best_cls = 0;
+        float best_score = 0.0f;
+        for (int c = 0; c < NUM_CLASSES; ++c) {
+            float v = probability(out_get(out, 4 + c, i));
+            if (v > best_score) {
+                best_score = v;
+                best_cls = c;
+            }
+        }
+        if (best_score < CLASS_THRESHOLDS[best_cls]) continue;
+
+        float cx = out_get(out, 0, i);
+        float cy = out_get(out, 1, i);
+        float w = out_get(out, 2, i);
+        float h = out_get(out, 3, i);
+        float angle = out_get(out, 9, i);
+
+        float cosv = cosf(angle);
+        float sinv = sinf(angle);
+        float hw = w * 0.5f;
+        float hh = h * 0.5f;
+        float vx1 = hw * cosv;
+        float vy1 = hw * sinv;
+        float vx2 = -hh * sinv;
+        float vy2 = hh * cosv;
+
+        float px[4] = {cx + vx1 + vx2, cx - vx1 + vx2, cx - vx1 - vx2, cx + vx1 - vx2};
+        float py[4] = {cy + vy1 + vy2, cy - vy1 + vy2, cy - vy1 - vy2, cy + vy1 - vy2};
+
+        Box b;
+        b.cls = best_cls;
+        b.score = best_score;
+        for (int k = 0; k < 4; ++k) {
+            float ox = (px[k] - lb.pad_x) / lb.scale;
+            float oy = (py[k] - lb.pad_y) / lb.scale;
+            b.x[k] = std::max(0.0f, std::min(ox, static_cast<float>(orig_w - 1)));
+            b.y[k] = std::max(0.0f, std::min(oy, static_cast<float>(orig_h - 1)));
+        }
+        b.ax1 = *std::min_element(b.x, b.x + 4);
+        b.ax2 = *std::max_element(b.x, b.x + 4);
+        b.ay1 = *std::min_element(b.y, b.y + 4);
+        b.ay2 = *std::max_element(b.y, b.y + 4);
+        boxes.push_back(b);
+    }
+
+    std::sort(boxes.begin(), boxes.end(),
+              [](const Box& a, const Box& b) { return a.score > b.score; });
+
+    std::vector<Box> kept;
+    for (const Box& b : boxes) {
+        bool suppress = false;
+        for (const Box& k : kept) {
+            if (k.cls == b.cls && polygon_iou(b, k) > DEFAULT_NMS_IOU) {
+                suppress = true;
+                break;
+            }
+        }
+        if (!suppress) {
+            kept.push_back(b);
+            if (kept.size() >= 100) break;
+        }
+    }
+
+    std::string json = "{\"objects\":[";
+    for (size_t i = 0; i < kept.size(); ++i) {
+        const Box& b = kept[i];
+        char buf[256];
+        snprintf(buf, sizeof(buf),
+                 "%s{\"class_id\":%d,\"name\":\"%s\",\"score\":%.4f,"
+                 "\"polygon\":[[%.1f,%.1f],[%.1f,%.1f],[%.1f,%.1f],[%.1f,%.1f]]}",
+                 i == 0 ? "" : ",", b.cls, CLASS_NAMES[b.cls], b.score,
+                 b.x[0], b.y[0], b.x[1], b.y[1], b.x[2], b.y[2], b.x[3], b.y[3]);
+        json += buf;
+    }
+    json += "]}";
+    return env->NewStringUTF(json.c_str());
+}

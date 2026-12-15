@@ -132,6 +132,8 @@ python src\predict.py --checkpoint models\obb\best.pt --image data\frames_5sec\c
 
 ```powershell
 python src\predict.py --checkpoint models\obb\best.pt --dir data\Inference_5sec --out outputs
+
+python src\predict.py --checkpoint models\obb\best.pt --dir data\frames_5sec --out outputs_all
 ```
 
 net 容易低於 0.5，建議單獨放寬：

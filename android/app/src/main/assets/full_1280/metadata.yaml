@@ -1,0 +1,24 @@
+description: Ultralytics YOLO11n-obb model trained on D:\ocean-segmentation\data\yolo_obb_dataset\data.yaml
+author: Ultralytics
+date: "2026-12-14T15:21:34.506806+08:00"
+version: "8.4.237"
+license: AGPL-3.0 License (https://ultralytics.com/license)
+docs: https://docs.ultralytics.com
+stride: 32
+task: obb
+head: OBB
+batch: 1
+imgsz:
+- 1280
+- 1280
+names:
+  0: fish
+  1: boat
+  2: bird
+  3: net
+  4: other
+args:
+  quantize: 16
+  embed: null
+channels: 3
+end2end: false

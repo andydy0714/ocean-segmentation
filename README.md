@@ -55,9 +55,9 @@ ocean-segmentation/
 │  ├─ legacy_yolo_detect/  舊軸對齊偵測權重（對照）
 │  └─ legacy_deeplab/      舊語意分割權重（對照）
 ├─ outputs/                推論結果
+├─ android/                Android App 專案（NCNN，Java + JNI + C++）
 ├─ legacy/                 舊程式（deeplab / yolo_detect）
 ├─ UserManual.md           完整操作流程
-└─ 程式導讀.md             程式閱讀順序
 ```
 
 ## 快速開始
@@ -74,9 +74,68 @@ python src\predict.py --checkpoint models\obb\best.pt --dir data\Inference_5sec 
 > 快速篩選**預設開啟**：1/8 解碼 + 480 判斷；沒有物件就跳過，且不寫任何檔案。
 > 空圖約 28～32 ms/張；要全部走完整推論時加 `--no-prefilter`。
 
+## Android 端（NCNN）
+
+把訓練好的 `models\obb\best.pt` 轉成 NCNN 模型後，以 **Java + JNI + C++** 在手機本機執行，不需要連網或 Python。
+
+- 套件名稱：`com.ocean.segmentation`
+- 架構：`arm64-v8a`（實機）＋ `x86_64`（模擬器）
+- 模型：`best_480`（快速篩選 480×480）與 `best_1280`（完整 OBB 推論 1280×1280），FP16 各約 5MB，放在 `android\app\src\main\assets\`
+- 推論流程與桌面版一致：先跑 480 篩選，若無物件就直接跳過；有物件才跑 1280 完整推論並畫旋轉框
+
+### 需求
+
+- Android Studio（含 JBR）
+- Android SDK：platform 37、build-tools
+- NDK `28.2.13676358`
+- CMake `3.22.1`
+- 本機 SDK 路徑寫在 `android\local.properties`
+
+### 建置與安裝
+
+```powershell
+cd android
+.\gradlew.bat assembleDebug
+```
+
+APK 產出位置（依 ABI 分開打包）：
+- 手機（實機）：`android\app\build\outputs\apk\debug\app-arm64-v8a-debug.apk`，約 16MB
+- 模擬器（x86_64）：`android\app\build\outputs\apk\debug\app-x86_64-debug.apk`，約 30MB
+
+```powershell
+adb install -r app\build\outputs\apk\debug\app-arm64-v8a-debug.apk
+```
+
+> `splits.abi` 會把 arm64-v8a 與 x86_64 分開，手機只需安裝 arm64 版。
+
+### 模擬器測試
+
+1. 在 Android Studio Device Manager 建立 AVD（建議 API 37、x86_64、Google APIs）。
+2. 啟動模擬器後安裝上面的 APK。
+3. 推一張測試圖到模擬器：`adb push path\to\test.jpg /sdcard/Pictures/`
+4. 開啟 App → 點「選擇圖片」→ 選 `test.jpg`。
+5. 狀態列會顯示「篩選耗時 X ms，全部耗時 Y ms，N個物件」，圖片上會疊加旋轉框與類別分數。
+6. 結果圖可雙指縮放（1x～8x）、單指拖曳平移、雙擊放大／還原。
+
+> 模擬器是軟體模擬，速度僅供功能驗證；Galaxy S24 Ultra 實機會明顯更快。
+> 模擬器與其系統映像不會被打包進 APK，不影響 APK 大小。
+
 ## 文件
 
 - `UserManual.md`：從抽幀、標註、轉 OBB 標籤、訓練到推論的完整步驟
 - `程式導讀.md`：七個程式的用途與閱讀順序
 
 > `.gitignore` 排除了 `*.md`、資料、權重與 `legacy\`，這些內容只留在本機。
+
+┌───────────────────────┬────────────────┐
+│       原始尺寸        │ 完整推論用的圖 │
+├───────────────────────┼────────────────┤
+│ 3840×2160（4K 16:9）  │ 1920×1080      │
+├───────────────────────┼────────────────┤
+│ 4032×3024（12MP 4:3） │ 2016×1512      │
+├───────────────────────┼────────────────┤
+│ 8160×6120（50MP 4:3） │ 2040×1530      │
+└───────────────────────┴────────────────┘
+
+- 有物件時：顯示的是上述完整推論尺寸的圖，上面疊加框線。
+- 0 個物件時：顯示的是快速篩選用的圖，約 480 長邊（4K 圖為 480×270）。
