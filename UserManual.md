@@ -1,161 +1,227 @@
-# 使用手冊
+# 操作手冊（YOLO-OBB 主線）
 
-這份手冊整理目前 `src` 程式已實作的命令。請在專案根目錄 `D:\ocean-segmentation` 開啟 PowerShell 執行。需要 Python 套件時，先啟用專案虛擬環境：
+> 終端機要看到最前面有 `(.venv)`。如果沒有，先跑 `.\.venv\Scripts\Activate.ps1`。
 
-```powershell
-.\.venv\Scripts\Activate.ps1
-```
+---
 
-任何程式都可以加 `--help` 查看該程式的參數，例如：
+## 資料夾
 
-```powershell
-python src\train.py --help
-```
-
-## 資料與類別
-
-| 路徑 | 放置內容 |
+| 資料夾 | 放什麼 |
 |---|---|
-| `data\videos` | 原始影片 |
-| `data\frames` | 影片抽出的影格；可直接作為訓練影像 |
-| `data\stills` | 相機拍攝的靜態照片 |
-| `data\annotations` | X-AnyLabeling 產生的 JSON 標註 |
-| `data\masks` | JSON 轉出的單通道類別遮罩 PNG |
-| `models\run` | 訓練權重 `best.pt`、`last.pt` |
-| `outputs` | 推論結果 |
+| `data\videos\` | 原始影片 |
+| `data\frames_5sec\` | 抽出的影格（jpg） |
+| `data\annotations\` | LabelMe / X-AnyLabeling 的 JSON |
+| `data\labels_5sec_obb\` | 轉出的 YOLO-OBB 標籤（txt） |
+| `data\Inference_5sec\` | 要推論的影格 |
+| `data\yolo_obb_dataset\` | 訓練用 images/labels + data.yaml |
+| `models\obb\best.pt` | 正式權重 |
 
-目前類別索引由 `src\config.py` 定義，順序不要任意調整：
+---
 
-| 遮罩值 | 標註名稱 | 意義 |
-|---:|---|---|
-| 0 | `ocean` | 海洋背景；未標註區域預設也是 0 |
-| 1 | `sky` | 天空 |
-| 2 | `fish` | 魚或魚群 |
-| 3 | `boat` | 船 |
-| 4 | `bird` | 鳥 |
-| 5 | `net` | 漁網 |
-| 6 | `other` | 其他非海洋物件 |
-| 128 | `ignore` | 忽略區，不參與訓練 |
-
-選定一張圖片標註時，請把畫面裡所有要訓練的類別都標出來。漏標的像素會被當成 `ocean`。多邊形會把內部整片轉成該類別；魚群不要把魚點之間的海水圈進去。
-
-## 操作步骤
-
-### 1. 抽取影片影格
-
-預設每秒抽一張，跳過相似畫面，輸出到 `data\frames`：
-
-```powershell
-python src\extract_frames.py
-```
-
-每 5 秒取樣，並提高去重門檻的例子：
+## 第 1 步：抽幀
 
 ```powershell
 python src\extract_frames.py --input data\videos --out data\frames_5sec --fps 0.2 --dedup 8
 ```
 
-只處理一支影片：
+`--fps 0.2` 約每 5 秒一張；`--dedup` 越大越嚴格，留下的影格越少。
+
+---
+
+## 第 2 步：標註
+
+用 X-AnyLabeling 開啟 `data\frames_5sec`，在物件上點一下讓 SAM 畫輪廓，存成同名 `.json`。
+
+**只標這五類**：
+
+| 標籤 | 類別 |
+|---|---|
+| `fish` | 魚 |
+| `boat` | 船 |
+| `bird` | 鳥 |
+| `net` | 漁網 |
+| `other` | 其他非海洋物件 |
+
+- `ocean`、`sky` 是背景，**不用標**
+- 不確定 → `ignore`
+- 標籤名稱必須完全使用上表；其他名稱會被忽略
+
+把 `.json` 放到 `data\annotations\`。
+
+---
+
+## 第 3 步：JSON → YOLO-OBB 標籤
 
 ```powershell
-python src\extract_frames.py --input data\videos\clip01.mp4 --out data\frames_clip01 --fps 0.333 --dedup 8
+python src\labelme_to_obb.py
 ```
 
-注意：`--fps 0.2` 約為每 5 秒抽一張；`--fps 0.333` 約為每 3 秒抽一張。`--dedup` 數值越大，保留條件越嚴格，留下的影格通常越少。程式只比較畫面相似度，不會判斷影格裡是否有物件。重跑時不會清除輸出資料夾裡舊影格；想要不同抽樣結果時，使用新的輸出資料夾。
+- 讀 `data\annotations\`，輸出 `data\labels_5sec_obb\`
+- 多邊形會用最小外接旋轉矩形轉成 **4 個角點**
+- ocean / sky / ignore 會跳過；未知標籤會印出警告
 
-### 2. 標註影格
+OBB 標籤每行 9 個數字：
 
-在 X-AnyLabeling 開啟影格資料夾，用 Segment Anything 3(ViT-H) ,輔助產生輪廓或手動畫多邊形,輸入提示詞"boat.line.sky",點擊"發送",發送按鈕右側是模型置信度 ,line標簽後續改爲net,fish因爲模型無法自動推理所以需要手動標注。確認輪廓後按完成並指定 `fish`、`boat` 等類別。按 `Ctrl+S` 儲存；JSON 預設放圖片旁邊。若 JSON 在影格資料夾，後續轉換指令的 `--jsons` 就指定該資料夾。
+```
+3 0.10 0.20 0.80 0.22 0.79 0.24 0.09 0.22
+```
 
-### 3. JSON 轉遮罩
+`3` 是 class（net），後面是四個角點的 x,y（0～1）。
 
-JSON 放在 `data\annotations` 時：
+---
+
+## 第 4 步：檢查標籤
 
 ```powershell
-python src\labelme_to_mask.py --jsons data\annotations --images data\frames --out data\masks
+python src\check_data.py
 ```
 
-JSON 和圖片都在 `data\frames` 時：
+確認：
+
+- 缺少標籤檔 = 0
+- 無效標籤行 = 0（每行必須 9 欄、座標 0～1、四點有面積）
+- 每個類別的旋轉框數不是 0
+
+---
+
+## 第 5 步：建立 OBB 資料集
 
 ```powershell
-python src\labelme_to_mask.py --jsons data\frames --images data\frames --out data\masks
+python src\prepare_dataset.py
 ```
 
-靜態照片標註的 JSON 放在 `data\annotations` 時：
+- 依 `data\val_5sec.txt` 切 train / val
+- 用硬連結建立 `data\yolo_obb_dataset\images\{train,val}`
+- 複製標籤到 `labels\{train,val}`
+- 產生 `data.yaml`
+
+---
+
+## 第 6 步：訓練
 
 ```powershell
-python src\labelme_to_mask.py --jsons data\annotations --images data\stills --out data\masks
+python src\train.py
 ```
 
-遮罩要和原圖同名（副檔名 `.png`），例如 `clip01_001.jpg` 對應 `clip01_001.png`。多邊形內部會填上標籤索引，`ignore` 會填 128；未知標籤會警告並歸到 `other`。
-
-### 4. 訓練前檢查配對和類別
-
-檢查影片影格及遮罩：
+常用參數：
 
 ```powershell
-python src\check_data.py --images data\frames --masks data\masks
+python src\train.py --epochs 50 --imgsz 1280 --batch 4
+python src\train.py --epochs 100 --imgsz 1280 --batch 4
 ```
 
-檢查靜態照片及遮罩：
+- 預設用 `models\obb\yolo11n-obb.pt` 當基礎權重
+- 訓練輸出在 `models\obb\runs\train`
+- 結束後最佳權重會複製到 `models\obb\best.pt`
+- 測試時加 `--no-copy`，避免覆蓋正式權重
+
+目前 100 epochs 的結果：mAP50 0.65；boat 0.880、fish 0.529、net 0.540。
+net 仍比舊的軸對齊偵測模型難學，建議增加 net 樣本或改用 YOLO11s-OBB。
+
+---
+
+## 第 7 步：推論
+
+單張：
 
 ```powershell
-python src\check_data.py --images data\stills --masks data\masks
+python src\predict.py --checkpoint models\obb\best.pt --image data\frames_5sec\clip01_001.jpg --out outputs
 ```
 
-增加遮罩抽樣檢查數量：
+整個資料夾：
 
 ```powershell
-python src\check_data.py --images data\frames --masks data\masks --sample 100
+python src\predict.py --checkpoint models\obb\best.pt --dir data\Inference_5sec --out outputs
 ```
 
-確認成對數量大於 0、沒有錯誤遮罩值、重要類別確實有標註。`--sample` 是最多抽多少張遮罩來檢查，預設 50。
-
-### 5. 訓練
-
-**3840×2160 影格建議裁切 512×512 訓練**，與大圖推論時的預設貼片邊長一致。RTX 4060 Laptop 8GB 可先試 batch size 2；若 CUDA 記憶體不足改成 1：
+net 容易低於 0.5，建議單獨放寬：
 
 ```powershell
-python src\train.py --images data\frames --masks data\masks --crop-size 512 --batch-size 2
+python src\predict.py --checkpoint models\obb\best.pt --dir data\Inference_5sec --out outputs --conf 0.5 --class-thr net=0.35
 ```
+
+只看特定類別：
 
 ```powershell
-python src\train.py --images data\frames --masks data\masks --crop-size 512 --batch-size 1
+python src\predict.py --checkpoint models\obb\best.pt --dir data\Inference_5sec --out outputs --classes fish,boat,net
 ```
 
-約 300×400 的固定小影格可整張、不裁切訓練：
+速度優先（只存 JSON，不畫圖）：
 
 ```powershell
-python src\train.py --images data\frames --masks data\masks --full-image --batch-size 1
+python src\predict.py --checkpoint models\obb\best.pt --dir data\Inference_5sec --out outputs --json-only
 ```
 
-訓練完成的最佳權重預設在 `models\run\best.pt`，最後一輪權重是 `models\run\last.pt`。
+需要無損 overlay PNG 時再加 `--save-png`；預設只存 JPG（品質 95）。
 
-### 6. 推論
-
-推論單張影像：
+快速篩選**預設開啟**：1/8 解碼 + 480 判斷 + conf 0.01。純海洋圖片會直接跳過完整推論。
 
 ```powershell
-python src\predict.py --checkpoint models\run\best.pt --image data\frames\clip01_001.jpg --out outputs
+python src\predict.py --checkpoint models\obb\best.pt --dir data\Inference_5sec --out outputs --class-thr net=0.35 --prefilter
 ```
 
-推論整個資料夾：
+- 沒有物件 → 跳過完整 1280 推論，**不寫任何檔案（連 JSON 都沒有）**
+- 有物件 → 才讀原圖跑完整推論
+- **0 物件不生成 overlay、也不寫 JSON**；`--out` 資料夾不會自動清除舊檔，重跑前請先刪除或換新資料夾
+- 實測 45 張驗證：**0 張有物件卻被跳過**，篩選約 28～32 ms/張
+- 螢幕上會標示 `（快速篩選）`
+- 想全部走完整推論：加 `--no-prefilter`
+- 想更保守：`--prefilter-reduce 4 --prefilter-imgsz 640 --prefilter-conf 0.005`
+- `--prefilter-reduce` 只支援 1/2、1/4、1/8；沒有 1/12。`reduce 8 + imgsz 480` 的模型輸入寬度已經是 480，不需要再設 12。
 
-```powershell
-python src\predict.py --checkpoint models\run\best.pt --dir data\frames --out outputs
+執行結束會分開顯示：
+
+```
+快速篩選（0 物件）：X 張，平均 28.0 ms/張
+完整推論（含篩選）：Y 張，平均 160.0 ms/張
 ```
 
-只推論某些類別的物件清單、輪廓和文字：
+空圖只計入快速篩選的時間，不會把完整推論與存圖算進去。
 
-```powershell
-python src\predict.py --checkpoint models\run\best.pt --dir data\frames --out outputs --classes fish,boat,bird
-```
+**輸出**：
 
-額外儲存非海洋機率圖，並在 overlay 填上半透明類別色：
+- `*_overlay.jpg`：旋轉框 + 類別色圓角標籤 + 黑色文字
+- `*.json`：每個物件的 `polygon`（四點）、`box`（外接矩形）、類別、分數、`infer_seconds`
 
-```powershell
-python src\predict.py --checkpoint models\run\best.pt --dir data\frames --out outputs --save-prob --fill
-```
+`infer_seconds` 是從讀圖、推論、畫框到輸出圖片的總時間（不含模型載入與熱機）。
 
-推論預設對長邊不超過 640 像素的影像整張處理；更大的影像（例如 3840×2160）會先粗篩候選區域，再用原始解析度貼片細分。**不要對 4K 影像隨意加 `--whole-image`**，這會一次把整張大圖放進模型，可能耗盡記憶體。
+> 不給 `--out` 就只印結果，不會建立任何資料夾；需要存檔時再指定 `--out`。
 
+執行時每張顯示用時，最後印總計與平均。
+
+---
+
+## 模型與速度
+
+| 項目 | 數值 |
+|---|---|
+| 模型 | YOLO11n-OBB |
+| 權重 | 約 5.4MB |
+| 參數 | 2.65M |
+| 4K 推論 | 約 100～160 ms/張（含讀圖與輸出） |
+| 驗證 mAP50 | 0.65 |
+
+---
+
+## 手機部署
+
+1. 匯出 TFLite：`yolo export model=models\obb\best.pt format=tflite int8=True`
+2. Android 用 TFLite / LiteRT，優先 GPU delegate，退回 NNAPI / CPU
+3. 旋轉框輸出是 4 個角點，可直接畫多邊形
+4. 實測目標：單張 4K 在 60 秒內（實際上會遠低於）
+
+---
+
+## 常見問題
+
+**Q：推論顯示「找不到影像」？**
+A：`--dir` 指到空資料夾。影格在 `data\frames_5sec` 或 `data\Inference_5sec`。
+
+**Q：net 常常漏檢？**
+A：先用 `--class-thr net=0.35`；再補 net 樣本、延長訓練或改用 YOLO11s-OBB。
+
+**Q：為什麼不用軸對齊矩形？**
+A：長網的軸對齊矩形會框住大量空白；OBB 的旋轉框貼合度好很多。
+
+**Q：想回到舊的軸對齊偵測或語意分割？**
+A：舊程式在 `legacy\yolo_detect\`、`legacy\deeplab\`；權重在 `models\legacy_*\`。

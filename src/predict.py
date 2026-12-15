@@ -1,18 +1,11 @@
-"""多類別影像推論：小圖整張推論，大圖兩階段。
+"""YOLO-OBB 推論：旋轉框、圓角標籤、JSON。
 
-用法：
-    # 小圖（長邊 <= --whole-max，預設 640）自動整張推論
-    python src/predict.py --checkpoint models/run/best.pt --dir data/frames --out outputs
-    # 只看特定類別（逗號分隔，名稱見 src/config.py）
-    python src/predict.py --checkpoint models/run/best.pt --dir data/frames \
-        --classes fish,boat,bird
-
-原理：
-    小圖：整張一次推論，與 train.py --full-image 的尺度完全一致
-    大圖：階段 A 粗篩候選區域 → 階段 B 原生解析度切貼片細分
-    後處理：每個類別各自做連通元件 → 綠色物件框 + 分數（海洋不出框）
-
-類別清單定義在 src/config.py 的 CLASS_DEFS；權重檔必須用同一份類別訓練。
+常用參數：
+    --conf 0.5                     全部類別的基本門檻
+    --class-thr net=0.35           類別專屬門檻
+    --classes fish,boat,net        只輸出這些類別
+    --imgsz 1280                   推論輸入尺寸
+    --json-only                    只存 JSON，不畫圖
 """
 import argparse
 import json
@@ -22,436 +15,23 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-import torch
-from PIL import Image
-from torchvision.models.segmentation import deeplabv3_mobilenet_v3_large
-from torchvision.transforms import functional as TF
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 from config import (
     CLASS_COLORS,
     CLASS_NAMES,
-    IMAGENET_MEAN,
-    IMAGENET_STD,
-    NUM_CLASSES,
-    OCEAN_INDEX,
+    DEFAULT_CONF,
+    DEFAULT_IMGSZ,
+    DEFAULT_WEIGHTS,
+    OUTPUTS_DIR,
 )
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff"}
 
 
-def load_model(ckpt_path, device):
-    """載入權重，並確認類別清單跟目前的 config 完全一致。
-
-    類別數或順序不一致時，模型輸出的通道就對不上，與其讓它默默預測錯，
-    不如直接停下並印出清楚的錯誤訊息。
-    """
-    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
-    ckpt_names = ckpt.get("class_names")
-
-    if ckpt_names is None:
-        raise SystemExit(
-            "這個權重是舊版二元分割模型，沒有類別清單。\n"
-            "請用新的 train.py 重新訓練多類別模型。"
-        )
-    if list(ckpt_names) != list(CLASS_NAMES):
-        raise SystemExit(
-            "權重類別與目前 config.py 不一致，無法使用：\n"
-            f"  權重：{list(ckpt_names)}\n"
-            f"  目前：{CLASS_NAMES}\n"
-            "請把 config.py 改回訓練時的類別，或重新訓練。"
-        )
-
-    num_classes = len(ckpt_names)
-    model = deeplabv3_mobilenet_v3_large(weights=None, aux_loss=True)
-    # 建立與訓練時相同的分類頭，再載入權重
-    in_ch = model.classifier[-1].in_channels
-    model.classifier[-1] = torch.nn.Conv2d(in_ch, num_classes, kernel_size=1)
-    in_ch_aux = model.aux_classifier[-1].in_channels
-    model.aux_classifier[-1] = torch.nn.Conv2d(in_ch_aux, num_classes, kernel_size=1)
-    model.load_state_dict(ckpt["model"])
-    model.to(device).eval() # eval：關閉 dropout、固定 batch norm
-    return model
-
-
-def to_tensor(pil, device):
-    """PIL 影像 → 模型輸入張量（與訓練時完全相同的正規化）。"""
-    arr = np.asarray(pil, dtype=np.float32) / 255.0
-    x = torch.from_numpy(arr).permute(2, 0, 1) # HWC -> CHW
-    x = TF.normalize(x, IMAGENET_MEAN, IMAGENET_STD)
-    return x.unsqueeze(0).to(device)
-
-
-@torch.inference_mode()
-def predict_probs(model, pil, device):
-    """回傳每個像素屬於各類別的機率，形狀 [C, H, W]。
-
-    第 0 個通道是海洋；1..C-1 是非海洋類別。
-    """
-    logits = model(to_tensor(pil, device))["out"] # [1, C, H, W]
-    probs = torch.softmax(logits, dim=1)[0]       # 對類別維度做 softmax
-    return probs.cpu().numpy()
-
-
-def merge_boxes(boxes, overlap_thresh=0.3):
-    """把重疊的候選框合併，避免同一個區域被細分兩次。"""
-    if not boxes:
-        return []
-    # 大框優先，小框若被大框吃掉就不再保留
-    boxes = sorted(boxes, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]), reverse=True)
-    kept = []
-    for b in boxes:
-        bx1, by1, bx2, by2 = b
-        merged = False
-        for i, k in enumerate(kept):
-            kx1, ky1, kx2, ky2 = k
-            ix1, iy1 = max(bx1, kx1), max(by1, ky1)
-            ix2, iy2 = min(bx2, kx2), min(by2, ky2)
-            if ix2 > ix1 and iy2 > iy1:
-                inter = (ix2 - ix1) * (iy2 - iy1)
-                area_b = (bx2 - bx1) * (by2 - by1)
-                if inter / area_b > overlap_thresh:
-                    kept[i] = (min(bx1, kx1), min(by1, ky1),
-                               max(bx2, kx2), max(by2, ky2))
-                    merged = True
-                    break
-        if not merged:
-            kept.append(b)
-    return kept
-
-
-@torch.inference_mode()
-def coarse_boxes(model, pil, device, long_side, threshold, min_area, margin):
-    """階段 A：整張縮圖粗篩。
-
-    只判斷「這個區域有沒有非海洋東西」，不細分是哪一類，
-    所以用「1 - 海洋機率」當作非海洋機率。
-    """
-    W, H = pil.size
-    scale = long_side / max(W, H)
-    sw, sh = max(1, round(W * scale)), max(1, round(H * scale))
-    small = pil.resize((sw, sh), Image.BILINEAR)
-
-    probs = predict_probs(model, small, device)          # [C, sh, sw]
-    non_ocean = 1.0 - probs[OCEAN_INDEX]                 # 非海洋機率圖
-
-    m = (non_ocean > threshold).astype(np.uint8)
-    n, _, stats, _ = cv2.connectedComponentsWithStats(m, 8)
-
-    sx, sy = W / sw, H / sh # 縮圖座標 → 原圖座標的倍率
-    boxes = []
-    for i in range(1, n): # 0 是背景
-        if stats[i, cv2.CC_STAT_AREA] < min_area:
-            continue
-        x, y = stats[i, cv2.CC_STAT_LEFT], stats[i, cv2.CC_STAT_TOP]
-        w, h = stats[i, cv2.CC_STAT_WIDTH], stats[i, cv2.CC_STAT_HEIGHT]
-        # 往外擴 margin，避免物件剛好被切在框的邊界
-        x1 = max(0, int(x * sx) - margin)
-        y1 = max(0, int(y * sy) - margin)
-        x2 = min(W, int((x + w) * sx) + margin)
-        y2 = min(H, int((y + h) * sy) + margin)
-        boxes.append((x1, y1, x2, y2))
-    return merge_boxes(boxes), probs
-
-
-def tile_positions(length, tile, stride):
-    """算出一個長度要從哪些起點切貼片，保證最後一片貼到邊界。"""
-    if length <= tile:
-        return [0]
-    pos = list(range(0, length - tile + 1, stride))
-    if pos[-1] != length - tile:
-        pos.append(length - tile)
-    return pos
-
-
-@torch.inference_mode()
-def fine_mask_for_box(model, img_np, box, device, tile, overlap, threshold):
-    """階段 B：在候選框內用原生解析度切貼片，回傳「類別遮罩」。
-
-    每個像素最後只保留一個類別：
-      - 先算非海洋機率（1 - 海洋機率）
-      - 超過 threshold 才保留
-      - 在非海洋類別中取機率最高的那一類
-    """
-    x1, y1, x2, y2 = box
-    crop = img_np[y1:y2, x1:x2]
-    h, w = crop.shape[:2]
-    stride = max(1, tile - overlap)
-
-    # 框比貼片小時，先補到貼片大小，否則無法切
-    pad_h, pad_w = max(0, tile - h), max(0, tile - w)
-    if pad_h or pad_w:
-        crop = cv2.copyMakeBorder(crop, 0, pad_h, 0, pad_w, cv2.BORDER_REFLECT_101)
-    H2, W2 = crop.shape[:2]
-
-    # 累加每個類別的機率，以及每個像素被算過幾次（重疊區要平均）
-    acc = np.zeros((NUM_CLASSES, H2, W2), np.float32)
-    cnt = np.zeros((H2, W2), np.float32)
-
-    for ty in tile_positions(H2, tile, stride):
-        for tx in tile_positions(W2, tile, stride):
-            patch = crop[ty:ty + tile, tx:tx + tile]
-            prob = predict_probs(model, Image.fromarray(patch), device) # [C, tile, tile]
-            acc[:, ty:ty + tile, tx:tx + tile] += prob
-            cnt[ty:ty + tile, tx:tx + tile] += 1
-
-    prob = acc / np.maximum(cnt, 1)          # 重疊處取平均
-    non_ocean = 1.0 - prob[OCEAN_INDEX]      # 非海洋機率
-    cls = prob[1:].argmax(axis=0) + 1        # 非海洋類別中機率最高的索引
-    mask = np.where(non_ocean > threshold, cls, OCEAN_INDEX).astype(np.uint8)
-    return mask[:h, :w]
-
-
-def close_mask(mask, kernel_size):
-    """逐類別做形態學閉運算，把斷裂的細線接起來（漁網很有效）。
-
-    不能對整張「類別遮罩」直接做閉運算，因為那會把不同類別的數值混在一起。
-    這裡只把閉運算補出來的像素，填到目前還是海洋的位置，不會吃掉既有類別。
-    """
-    if kernel_size <= 0:
-        return mask
-    kernel = np.ones((int(kernel_size), int(kernel_size)), np.uint8)
-    out = mask.copy()
-    for c in range(1, NUM_CLASSES):
-        cm = (mask == c).astype(np.uint8)
-        if not cm.any():
-            continue
-        cm = cv2.morphologyEx(cm, cv2.MORPH_CLOSE, kernel)
-        fill = (cm > 0) & (out == OCEAN_INDEX)
-        out[fill] = c
-    return out
-
-
-def find_objects(mask, coarse_probs, scale_xy, min_area, allowed_ids=None):
-    """把類別遮罩拆成一個個物件框。
-
-    連通元件是「同一類別、彼此相連」的像素；不同類別即使相鄰，
-    也會各自變成不同的框。距離太近的兩個物件仍可能被合併，
-    這是語意分割的先天限制。
-    """
-    objects = []
-    C = coarse_probs.shape[0]
-    sx, sy = scale_xy
-
-    for c in range(1, C): # 0 是海洋，不需要框
-        if allowed_ids is not None and c not in allowed_ids:
-            continue
-        cm = (mask == c).astype(np.uint8)
-        if not cm.any():
-            continue
-
-        n, labels, stats, _ = cv2.connectedComponentsWithStats(cm, 8)
-        for i in range(1, n):
-            area = int(stats[i, cv2.CC_STAT_AREA])
-            if area < min_area:
-                continue # 太小的色塊視為雜訊
-
-            x = int(stats[i, cv2.CC_STAT_LEFT])
-            y = int(stats[i, cv2.CC_STAT_TOP])
-            w = int(stats[i, cv2.CC_STAT_WIDTH])
-            h = int(stats[i, cv2.CC_STAT_HEIGHT])
-
-            # 分數：粗篩機率圖在該框內的平均（粗篩解析度較低，但足夠排序）
-            cx1, cy1 = int(x * sx), int(y * sy)
-            cx2 = min(coarse_probs.shape[2], max(cx1 + 1, int((x + w) * sx)))
-            cy2 = min(coarse_probs.shape[1], max(cy1 + 1, int((y + h) * sy)))
-            score = float(coarse_probs[c, cy1:cy2, cx1:cx2].mean()) if cy2 > cy1 else 0.0
-
-            objects.append({
-                "class_id": c,
-                "class_name": CLASS_NAMES[c],
-                "box": [x, y, x + w, y + h], # x1, y1, x2, y2
-                "area": area,
-                "score": round(score, 4),
-            })
-
-    # 先按類別，再按面積由大到小排序，方便閱讀
-    objects.sort(key=lambda o: (o["class_id"], -o["area"]))
-    return objects
-
-
-def whole_image_inference(model, pil, device, min_area, allowed_ids=None, close=0):
-    """整張原圖一次推論，適合 300×400 這類小圖。
-
-    與 --full-image 訓練完全一致：不粗篩、不切貼片、不縮放，
-    模型看到的就是原始尺寸，因此物件尺度不會對不上。
-
-    流程：
-    1. 對整張圖算每個像素的類別機率
-    2. 每個像素取機率最高的類別 → 類別遮罩
-    3. 可選的閉運算，接合斷裂的細線
-    4. 每個類別各自做連通元件 → 物件框；海洋(0)不出框
-    """
-    probs = predict_probs(model, pil, device)      # [C, H, W]
-    mask = probs.argmax(axis=0).astype(np.uint8)   # 每像素分數最高的類別
-    mask = close_mask(mask, close)                 # 先接合細線，再找連通元件
-
-    objects = []
-    C = probs.shape[0]
-    for c in range(1, C): # 0=ocean，不需要框
-        if allowed_ids is not None and c not in allowed_ids:
-            continue
-        cm = (mask == c).astype(np.uint8)
-        if not cm.any():
-            continue
-
-        n, labels, stats, _ = cv2.connectedComponentsWithStats(cm, 8)
-        for i in range(1, n):
-            area = int(stats[i, cv2.CC_STAT_AREA])
-            if area < min_area:
-                continue
-            x = int(stats[i, cv2.CC_STAT_LEFT])
-            y = int(stats[i, cv2.CC_STAT_TOP])
-            w = int(stats[i, cv2.CC_STAT_WIDTH])
-            h = int(stats[i, cv2.CC_STAT_HEIGHT])
-            # 分數：這個類別在這團像素上的平均機率（比框內平均更精確）
-            score = float(probs[c][labels == i].mean())
-
-            objects.append({
-                "class_id": c,
-                "class_name": CLASS_NAMES[c],
-                "box": [x, y, x + w, y + h],
-                "area": area,
-                "score": round(score, 4),
-            })
-
-    objects.sort(key=lambda o: (o["class_id"], -o["area"]))
-    return mask, objects, probs
-
-
-def process_image(model, path, device, args):
-    """對一張圖跑完整流程。
-
-    小圖（長邊 <= --whole-max）或加了 --whole-image 時，直接整張推論；
-    大圖才走「粗篩 → 貼片細分」的兩階段流程。
-    """
-    t0 = time.time()
-    pil = Image.open(path).convert("RGB")
-    W, H = pil.size
-    img_np = np.asarray(pil) # RGB numpy
-
-    if args.whole_image or max(W, H) <= args.whole_max:
-        # 整張模式：與 --full-image 訓練一致
-        mask, objects, probs = whole_image_inference(
-            model, pil, device, args.min_area, args.allowed_ids, args.close
-        )
-        dt = time.time() - t0
-        print(f"{path.name}: {W}x{H}, 整張推論, 物件 {len(objects)} 個, {dt:.2f}s")
-        return mask, objects, img_np, dt, probs
-
-    # 以下是大圖的兩階段流程
-    # 階段 A：找候選區域；coarse_probs 留著算物件分數
-    boxes, coarse_probs = coarse_boxes(
-        model, pil, device, args.coarse_long, args.coarse_thr,
-        args.coarse_area, args.margin
-    )
-
-    # 階段 B：每個候選框各自細分，拼回整張類別遮罩
-    mask = np.zeros((H, W), np.uint8) # 預設全部是海洋(0)
-    for box in boxes:
-        m = fine_mask_for_box(
-            model, img_np, box, device, args.tile, args.overlap, args.fine_thr
-        )
-        x1, y1, x2, y2 = box
-        region = mask[y1:y2, x1:x2]
-        # 只把細分結果中的「非海洋」蓋上去，避免後面的框把前面的偵測洗掉
-        np.copyto(region, m, where=(m > OCEAN_INDEX))
-
-    # 可選：把斷裂的細線接起來（例如漁網）
-    mask = close_mask(mask, args.close)
-
-    # 把類別遮罩換成物件框
-    scale_xy = (coarse_probs.shape[2] / W, coarse_probs.shape[1] / H)
-    objects = find_objects(mask, coarse_probs, scale_xy, args.min_area, args.allowed_ids)
-
-    dt = time.time() - t0
-    print(f"{path.name}: {W}x{H}, 候選框 {len(boxes)} 個, 物件 {len(objects)} 個, {dt:.2f}s")
-    return mask, objects, img_np, dt, coarse_probs
-
-
-def save_outputs(path, mask, objects, out_dir, img_np, dt, coarse_probs,
-                 save_prob=False, fill_mask=False):
-    """儲存遮罩、彩色遮罩、疊圖與 JSON。"""
-    out_dir.mkdir(parents=True, exist_ok=True)
-    stem = path.stem
-    H, W = mask.shape
-
-    # 原始類別遮罩：像素值就是類別索引（0..N-1），不是 0/255。
-    # 直接打開會很暗，這是正常的；要看顏色請開 *_mask_color.png。
-    cv2.imwrite(str(out_dir / f"{stem}_mask.png"), mask)
-
-    # 彩色遮罩：把每個類別索引換成配置的顏色，方便肉眼檢查
-    color_mask = np.zeros((H, W, 3), np.uint8)
-    for c in range(1, NUM_CLASSES):
-        color_mask[mask == c] = CLASS_COLORS[c]
-    cv2.imwrite(str(out_dir / f"{stem}_mask_color.png"), color_mask)
-
-    # 非海洋機率圖：越白代表模型越確定有東西
-    if save_prob:
-        non_ocean = 1.0 - coarse_probs[OCEAN_INDEX]
-        cv2.imwrite(str(out_dir / f"{stem}_prob.png"),
-                    np.clip(non_ocean * 255, 0, 255).astype(np.uint8))
-
-    # 疊圖：依預測遮罩畫物件輪廓；--fill 另外半透明填色
-    overlay = cv2.cvtColor(img_np, cv2.COLOR_RGB2BGR).copy()
-    if fill_mask:
-        for c in range(1, NUM_CLASSES):
-            sel = mask == c
-            if sel.any():
-                overlay[sel] = (
-                    0.5 * overlay[sel] + 0.5 * np.array(CLASS_COLORS[c])
-                ).astype(np.uint8)
-
-    for obj in objects:
-        # Sky remains in the predicted mask and JSON, but is not outlined on the overlay.
-        if obj["class_name"] == "sky":
-            continue
-
-        x1, y1, x2, y2 = obj["box"]
-        color = (0, 255, 0) # 所有物件統一用綠色輪廓
-
-        # 小圖（例如 300×400）用 1 像素細線，大圖才加粗；LINE_8 比 LINE_AA 銳利
-        if max(W, H) <= 1024:
-            thickness = 1
-        else:
-            thickness = max(2, min(x2 - x1, y2 - y1) // 100)
-        # 只取該物件類別在其外接區域內的遮罩，輪廓跟隨像素分割形狀。
-        component = (mask[y1:y2, x1:x2] == obj["class_id"]).astype(np.uint8)
-        contours, _ = cv2.findContours(
-            component, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
-        )
-        cv2.drawContours(
-            overlay, contours, -1, color, thickness, cv2.LINE_8, offset=(x1, y1)
-        )
-
-        # 框上方的小字：類別名稱 + 分數，例如 fish 0.92
-        label = f"{obj['class_name']} {obj['score']:.2f}"
-        text_pos = (x1 + 1, max(12, y1 - 4))
-        # 先畫一層黑色細描邊，再畫綠色字，讓文字在亮色海面上也看得清楚
-        cv2.putText(overlay, label, text_pos, cv2.FONT_HERSHEY_SIMPLEX,
-                    0.5, (0, 0, 0), 2, cv2.LINE_8)
-        cv2.putText(overlay, label, text_pos, cv2.FONT_HERSHEY_SIMPLEX,
-                    0.5, color, 1, cv2.LINE_8)
-    # JPG 給一般瀏覽；PNG 無損，線條與文字最銳利
-    cv2.imwrite(str(out_dir / f"{stem}_overlay.jpg"), overlay,
-                [cv2.IMWRITE_JPEG_QUALITY, 95])
-    cv2.imwrite(str(out_dir / f"{stem}_overlay.png"), overlay)
-
-    # JSON：給其他程式或手機端使用的結構化結果
-    with open(out_dir / f"{stem}.json", "w", encoding="utf-8") as f:
-        json.dump({
-            "image": path.name,
-            "width": int(W),
-            "height": int(H),
-            "class_names": CLASS_NAMES,
-            "objects": objects,
-            "infer_seconds": round(dt, 3),
-        }, f, ensure_ascii=False, indent=2)
-
-
 def parse_classes(text):
-    """把 --classes 的字串（類別名稱，逗號分隔）轉成類別索引集合。"""
+    """--classes 的字串（類別名稱，逗號分隔）→ 類別索引集合。"""
     if not text:
         return None
     lookup = {name.lower(): i for i, name in enumerate(CLASS_NAMES)}
@@ -461,16 +41,266 @@ def parse_classes(text):
         if not key:
             continue
         if key not in lookup:
-            raise SystemExit(
-                f"未知類別：{raw.strip()}\n"
-                f"可用名稱：{', '.join(CLASS_NAMES)}"
-            )
+            raise SystemExit(f"未知類別：{raw.strip()}；可用：{', '.join(CLASS_NAMES)}")
         ids.add(lookup[key])
     return ids or None
 
 
+def parse_class_thr(text):
+    """--class-thr 的字串（例如 net=0.35,fish=0.65）→ {class_id: threshold}。"""
+    if not text:
+        return {}
+    lookup = {name.lower(): i for i, name in enumerate(CLASS_NAMES)}
+    result = {}
+    for raw in text.split(","):
+        item = raw.strip()
+        if not item:
+            continue
+        if "=" not in item:
+            raise SystemExit(f"格式錯誤：{item}，應為 類別=數值，例如 net=0.35")
+        name, value = item.split("=", 1)
+        key = name.strip().lower()
+        if key not in lookup:
+            raise SystemExit(f"未知類別：{name.strip()}；可用：{', '.join(CLASS_NAMES)}")
+        try:
+            thr = float(value)
+        except ValueError:
+            raise SystemExit(f"門檻不是數字：{item}")
+        if not 0.0 <= thr <= 1.0:
+            raise SystemExit(f"門檻必須在 0～1：{item}")
+        result[lookup[key]] = thr
+    return result
+
+
+def rounded_rect(image, pt1, pt2, color, radius, thickness=-1):
+    """畫圓角矩形（實心或外框）。"""
+    x1, y1 = int(pt1[0]), int(pt1[1])
+    x2, y2 = int(pt2[0]), int(pt2[1])
+    r = max(0, min(int(radius), (x2 - x1) // 2, (y2 - y1) // 2))
+    if r == 0:
+        cv2.rectangle(image, (x1, y1), (x2, y2), color, thickness)
+        return
+
+    if thickness < 0:
+        cv2.rectangle(image, (x1 + r, y1), (x2 - r, y2), color, -1)
+        cv2.rectangle(image, (x1, y1 + r), (x2, y2 - r), color, -1)
+        for cx, cy in ((x1 + r, y1 + r), (x2 - r, y1 + r),
+                       (x1 + r, y2 - r), (x2 - r, y2 - r)):
+            cv2.circle(image, (cx, cy), r, color, -1)
+    else:
+        cv2.rectangle(image, (x1 + r, y1), (x2 - r, y2), color, thickness)
+        cv2.rectangle(image, (x1, y1 + r), (x2, y2 - r), color, thickness)
+        for cx, cy in ((x1 + r, y1 + r), (x2 - r, y1 + r),
+                       (x1 + r, y2 - r), (x2 - r, y2 - r)):
+            cv2.circle(image, (cx, cy), r, color, thickness)
+
+
+def draw_label(image, x_top, y_top, label, color):
+    """在 (x_top, y_top) 上方畫類別色圓角標籤與黑色文字。"""
+    H, W = image.shape[:2]
+    scale = max(1.0, min(W, H) / 1000.0)
+    font_scale = 0.5 * scale
+    text_thickness = max(1, int(round(scale)))
+
+    (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX,
+                                  font_scale, text_thickness)
+    pad = max(3, int(round(scale * 3)))
+    gap = max(2, int(round(scale * 4)))
+    label_w = tw + 2 * pad
+    label_h = th + 2 * pad
+
+    lx1 = int(x_top)
+    ly2 = int(y_top - gap)
+    ly1 = ly2 - label_h
+    if ly1 < 0:
+        ly1 = int(y_top + gap)
+        ly2 = ly1 + label_h
+
+    lx1 = max(0, min(lx1, W - label_w))
+    lx2 = lx1 + label_w
+    ly2 = min(H - 1, ly2)
+    ly1 = max(0, ly2 - label_h)
+
+    radius = max(2, label_h // 4)
+    rounded_rect(image, (lx1, ly1), (lx2, ly2), color, radius, -1)
+    cv2.putText(image, label, (lx1 + pad, ly1 + pad + th),
+                cv2.FONT_HERSHEY_SIMPLEX, font_scale, (0, 0, 0),
+                text_thickness, cv2.LINE_8)
+
+
+def draw_polygon(image, polygon, label, color):
+    """畫旋轉框多邊形與標籤。"""
+    H, W = image.shape[:2]
+    scale = max(1.0, min(W, H) / 1000.0)
+    thickness = max(1, int(round(scale * 1.2)))
+
+    pts = np.asarray(polygon, dtype=np.float32).reshape(-1, 2)
+    cv2.polylines(image, [pts.astype(np.int32).reshape(-1, 1, 2)], True,
+                  color, thickness, cv2.LINE_8)
+    draw_label(image, float(pts[:, 0].min()), float(pts[:, 1].min()), label, color)
+
+
+def draw_box(image, box, label, color):
+    """備用：若載入的是軸對齊偵測模型，仍可畫一般矩形。"""
+    x1, y1, x2, y2 = (int(v) for v in box)
+    H, W = image.shape[:2]
+    scale = max(1.0, min(W, H) / 1000.0)
+    thickness = max(1, int(round(scale * 1.2)))
+    cv2.rectangle(image, (x1, y1), (x2, y2), color, thickness, cv2.LINE_8)
+    draw_label(image, x1, y1, label, color)
+
+
+def process_image(model, path, args):
+    """單張推論：讀圖 → YOLO-OBB → 過濾 → 畫旋轉框 → 存檔。
+
+    JSON 只記錄一個用時 infer_seconds：
+    從讀圖、推論、畫框到輸出圖片的總時間（不含模型載入與熱機）。
+    """
+    t_start = time.perf_counter()
+    prefiltered = False
+
+    # 快速篩選：大部分純海洋圖片不需要完整 1280 推論
+    if args.prefilter:
+        reduce_flag = {
+            1: cv2.IMREAD_COLOR,
+            2: cv2.IMREAD_REDUCED_COLOR_2,
+            4: cv2.IMREAD_REDUCED_COLOR_4,
+            8: cv2.IMREAD_REDUCED_COLOR_8,
+        }.get(args.prefilter_reduce, cv2.IMREAD_REDUCED_COLOR_4)
+        small = cv2.imread(str(path), reduce_flag)
+        if small is not None:
+            sh, sw = small.shape[:2]
+            # 只有大圖才值得先篩選；小圖直接走完整流程
+            if max(sw, sh) * args.prefilter_reduce > 1024:
+                screen = model.predict(
+                    source=small,
+                    imgsz=args.prefilter_imgsz,
+                    conf=args.prefilter_conf,
+                    iou=args.iou,
+                    device=args.device,
+                    max_det=1,
+                    classes=sorted(args.allowed_ids) if args.allowed_ids else None,
+                    verbose=False,
+                )[0]
+                obb = getattr(screen, "obb", None)
+                boxes = getattr(screen, "boxes", None)
+                found = (len(obb) if obb is not None else 0) + \
+                        (len(boxes) if boxes is not None else 0)
+
+                if found == 0:
+                    # 0 物件：直接跳過，不寫任何檔案
+                    return 0, time.perf_counter() - t_start, True
+
+    img = cv2.imread(str(path))
+    if img is None:
+        print(f"  [跳過] 讀不到：{path.name}")
+        return 0, 0.0, False
+    H, W = img.shape[:2]
+
+    results = model.predict(
+        source=img,
+        imgsz=args.imgsz,
+        conf=args.base_conf,
+        iou=args.iou,
+        device=args.device,
+        max_det=args.max_det,
+        classes=sorted(args.allowed_ids) if args.allowed_ids else None,
+        verbose=False,
+    )
+    r = results[0]
+    objects = []
+
+    obb = getattr(r, "obb", None)
+    if obb is not None and len(obb) > 0:
+        polygons = obb.xyxyxyxy.cpu().numpy()      # [N, 4, 2]
+        confs = obb.conf.cpu().numpy()
+        clss = obb.cls.cpu().numpy().astype(int)
+
+        for polygon, score, cls in zip(polygons, confs, clss):
+            if args.allowed_ids and cls not in args.allowed_ids:
+                continue
+            threshold = args.class_thr.get(cls, args.conf)
+            if float(score) < threshold:
+                continue
+
+            pts = np.asarray(polygon, dtype=np.float32).reshape(4, 2)
+            area = int(abs(cv2.contourArea(pts)))
+            if area < args.min_area:
+                continue
+
+            x1, y1 = pts.min(axis=0)
+            x2, y2 = pts.max(axis=0)
+            objects.append({
+                "class_id": int(cls),
+                "class_name": CLASS_NAMES[cls],
+                "box": [round(float(x1), 1), round(float(y1), 1),
+                        round(float(x2), 1), round(float(y2), 1)],
+                "polygon": pts.round(1).tolist(),
+                "area": area,
+                "score": round(float(score), 4),
+            })
+    else:
+        # 備援：舊的軸對齊偵測權重
+        boxes = getattr(r, "boxes", None)
+        if boxes is not None and len(boxes) > 0:
+            xyxy = boxes.xyxy.cpu().numpy()
+            confs = boxes.conf.cpu().numpy()
+            clss = boxes.cls.cpu().numpy().astype(int)
+            for box, score, cls in zip(xyxy, confs, clss):
+                if args.allowed_ids and cls not in args.allowed_ids:
+                    continue
+                threshold = args.class_thr.get(cls, args.conf)
+                if float(score) < threshold:
+                    continue
+                x1, y1, x2, y2 = (float(v) for v in box)
+                area = int((x2 - x1) * (y2 - y1))
+                if area < args.min_area:
+                    continue
+                objects.append({
+                    "class_id": int(cls),
+                    "class_name": CLASS_NAMES[cls],
+                    "box": [round(x1, 1), round(y1, 1), round(x2, 1), round(y2, 1)],
+                    "polygon": None,
+                    "area": area,
+                    "score": round(float(score), 4),
+                })
+
+    stem = path.stem
+
+    if args.out is not None and not args.json_only and objects:
+        overlay = img.copy()
+        for obj in objects:
+            color = CLASS_COLORS[obj["class_id"]]
+            label = f"{obj['class_name']} {obj['score']:.2f}"
+            if obj["polygon"] is not None:
+                draw_polygon(overlay, obj["polygon"], label, color)
+            else:
+                draw_box(overlay, obj["box"], label, color)
+
+        cv2.imwrite(str(args.out / f"{stem}_overlay.jpg"), overlay,
+                    [cv2.IMWRITE_JPEG_QUALITY, 95])
+        if args.save_png:
+            cv2.imwrite(str(args.out / f"{stem}_overlay.png"), overlay)
+
+    elapsed = time.perf_counter() - t_start
+
+    if args.out is not None and objects:
+        with open(args.out / f"{stem}.json", "w", encoding="utf-8") as f:
+            json.dump({
+                "image": path.name,
+                "width": int(W),
+                "height": int(H),
+                "class_names": CLASS_NAMES,
+                "objects": objects,
+                # 從讀圖到輸出圖片的總時間
+                "infer_seconds": round(elapsed, 4),
+                "prefiltered": False,
+            }, f, ensure_ascii=False, indent=2)
+
+    return len(objects), elapsed, prefiltered
+
+
 def iter_images(path):
-    """接受單一檔案或資料夾，回傳要處理的影像清單。"""
     p = Path(path)
     if p.is_file():
         return [p]
@@ -479,57 +309,108 @@ def iter_images(path):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--checkpoint", required=True, help="訓練好的 best.pt")
+    ap.add_argument("--checkpoint", default=str(DEFAULT_WEIGHTS))
     ap.add_argument("--image", help="單張影像")
     ap.add_argument("--dir", help="影像資料夾")
-    ap.add_argument("--out", default="outputs", help="輸出資料夾")
-    ap.add_argument("--whole-image", action="store_true",
-                    help="不論影像尺寸都整張原尺寸推論")
-    ap.add_argument("--whole-max", type=int, default=640,
-                    help="長邊不超過此值時整張原尺寸推論（預設 640）")
-    ap.add_argument("--tile", type=int, default=512, help="細分貼片邊長")
-    ap.add_argument("--overlap", type=int, default=64, help="貼片重疊像素")
-    ap.add_argument("--coarse-long", type=int, default=1600, help="粗篩縮圖長邊")
-    ap.add_argument("--coarse-thr", type=float, default=0.3, help="粗篩非海洋門檻")
-    ap.add_argument("--fine-thr", type=float, default=0.5, help="細分非海洋門檻")
-    ap.add_argument("--coarse-area", type=int, default=30, help="粗篩最小面積")
-    ap.add_argument("--min-area", type=int, default=100, help="物件最小面積")
-    ap.add_argument("--margin", type=int, default=128, help="候選框外擴像素")
-    ap.add_argument("--close", type=int, default=0,
-                    help="形態學閉運算核大小，用來接合斷裂的細線（漁網）；0 = 關閉")
-    ap.add_argument("--save-prob", action="store_true",
-                    help="額外儲存非海洋機率圖（*_prob.png）")
-    ap.add_argument("--fill", action="store_true",
-                    help="在 overlay 上填類別顏色；預設只畫框")
+    ap.add_argument("--out", default=None,
+                    help="輸出資料夾；不給就只印結果，不建立任何資料夾")
+    ap.add_argument("--imgsz", type=int, default=DEFAULT_IMGSZ)
+    ap.add_argument("--conf", type=float, default=DEFAULT_CONF,
+                    help="全部類別的基本置信度門檻")
+    ap.add_argument("--iou", type=float, default=0.7, help="NMS IoU 門檻")
+    ap.add_argument("--min-area", type=int, default=0, help="旋轉框最小面積")
+    ap.add_argument("--max-det", type=int, default=300, help="每張最多幾個框")
+    ap.add_argument("--device", default="0", help="0 = GPU，cpu = CPU")
     ap.add_argument("--classes", default=None,
-                    help="只輸出這些類別的框，例如 fish,boat,bird")
+                    help="只輸出這些類別，例如 fish,boat,net")
+    ap.add_argument("--class-thr", default=None,
+                    help="類別專屬門檻，例如 net=0.35,fish=0.65")
+    ap.add_argument("--save-png", action="store_true",
+                    help="額外儲存無損 PNG overlay（較慢、檔案大）")
+    ap.add_argument("--json-only", action="store_true",
+                    help="只存 JSON，不畫框、不存圖片（最快）")
+    ap.add_argument("--prefilter", dest="prefilter", action="store_true", default=True,
+                    help="開啟快速篩選（預設開啟）")
+    ap.add_argument("--no-prefilter", dest="prefilter", action="store_false",
+                    help="關閉快速篩選，全部走完整推論")
+    ap.add_argument("--prefilter-imgsz", type=int, default=480,
+                    help="快速篩選的輸入尺寸（預設480）")
+    ap.add_argument("--prefilter-conf", type=float, default=0.01,
+                    help="快速篩選的置信度門檻；越低越不容易漏檢")
+    ap.add_argument("--prefilter-reduce", type=int, default=8,
+                    choices=[1, 2, 4, 8],
+                    help="縮圖解碼倍率：1/2、1/4、1/8（預設 8；不支援 1/12）")
     args = ap.parse_args()
 
     if not args.image and not args.dir:
         ap.error("請提供 --image 或 --dir")
 
-    args.allowed_ids = parse_classes(args.classes)
+    ckpt = Path(args.checkpoint)
+    if not ckpt.exists():
+        raise SystemExit(f"找不到權重：{ckpt}")
 
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model = load_model(args.checkpoint, device)
-    print(f"裝置：{device}")
+    args.allowed_ids = parse_classes(args.classes)
+    args.class_thr = parse_class_thr(args.class_thr)
+    args.out = Path(args.out) if args.out else None
+    if args.out is not None:
+        args.out.mkdir(parents=True, exist_ok=True)
+
+    from ultralytics import YOLO
+    model = YOLO(str(ckpt))
+
+    # 熱機：把 CUDA / predictor 的初始化排除在單張計時之外
+    model.predict(source=np.zeros((384, 640, 3), dtype=np.uint8),
+                  imgsz=args.imgsz, device=args.device, verbose=False)
+    if args.prefilter:
+        model.predict(source=np.zeros((270, 480, 3), dtype=np.uint8),
+                      imgsz=args.prefilter_imgsz, device=args.device, verbose=False)
+
+    print(f"權重：{ckpt}")
     print(f"類別：{', '.join(f'{i}={n}' for i, n in enumerate(CLASS_NAMES))}")
+    if args.class_thr:
+        print("類別門檻：" + ", ".join(
+            f"{CLASS_NAMES[c]}={v}" for c, v in sorted(args.class_thr.items())
+        ))
 
     images = iter_images(args.image or args.dir)
     if not images:
         print("找不到影像")
         return
 
-    out_dir = Path(args.out)
-    total = 0.0
-    for p in images:
-        mask, objects, img_np, dt, coarse_probs = process_image(model, p, device, args)
-        save_outputs(p, mask, objects, out_dir, img_np, dt, coarse_probs,
-                     args.save_prob, args.fill)
-        total += dt
+    args.base_conf = min([args.conf] + list(args.class_thr.values()))
 
-    print(f"共 {len(images)} 張，總計 {total:.2f}s（平均 {total / len(images):.2f}s/張）")
-    print(f"輸出：{out_dir}")
+    total_boxes = 0
+    total_time = 0.0
+    gate_count = 0
+    gate_time = 0.0
+    full_count = 0
+    full_time = 0.0
+    n = len(images)
+    for idx, p in enumerate(images, 1):
+        count, dt, prefiltered = process_image(model, p, args)
+        total_boxes += count
+        total_time += dt
+        if prefiltered:
+            gate_count += 1
+            gate_time += dt
+        else:
+            full_count += 1
+            full_time += dt
+        suffix = "（快速篩選）" if prefiltered else ""
+        print(f"[{idx}/{n}] {p.name}: {count} 個物件, {dt * 1000:.0f} ms{suffix}")
+
+    print(f"\n共 {n} 張，{total_boxes} 個物件，總計 {total_time:.2f}s"
+          f"（平均 {total_time / n * 1000:.1f} ms/張）")
+    if gate_count:
+        print(f"  快速篩選（0 物件）：{gate_count} 張，平均 "
+              f"{gate_time / gate_count * 1000:.1f} ms/張")
+    if full_count:
+        print(f"  完整推論（含篩選）：{full_count} 張，平均 "
+              f"{full_time / full_count * 1000:.1f} ms/張")
+    if args.out is not None:
+        print(f"輸出：{args.out}")
+    else:
+        print("未指定 --out，沒有寫入任何檔案。")
 
 
 if __name__ == "__main__":
