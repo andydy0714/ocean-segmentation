@@ -60,6 +60,8 @@ def extract_from_video(video, out_dir, fps, dedup, quality):
     # 影片本身的 fps；讀不到時假設 30，避免除以 0
     video_fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
 
+    # 只解碼需要取出的影格，並用平均雜湊和上一張保留畫面比對去重
+
     # 目標是每秒抽 fps 張，換算成「每幾幀取一張」
     step = max(1, int(round(video_fps / fps)))
     out_dir.mkdir(parents=True, exist_ok=True) # 輸出資料夾不存在就建立
@@ -91,7 +93,9 @@ def extract_from_video(video, out_dir, fps, dedup, quality):
     return kept
 
 
+# 主程式：掃描影片資料夾並逐支影片抽幀
 def main():
+    # 解析影片來源、輸出資料夾、抽幀頻率與去重門檻
     ap = argparse.ArgumentParser()
     ap.add_argument("--input", default="data/videos", help="影片檔或資料夾")
     ap.add_argument("--out", default="data/frames", help="輸出影格資料夾")
@@ -106,6 +110,7 @@ def main():
         print(f"找不到影片：{args.input}")
         return
 
+    # 逐支影片抽幀並累計輸出張數
     print(f"共 {len(videos)} 段影片")
     total = 0
     for v in videos:

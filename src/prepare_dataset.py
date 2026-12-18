@@ -29,7 +29,9 @@ from config import (
 )
 
 
+# 主程式：建立 train/val 影像與標籤資料夾，並產生 data.yaml
 def main():
+    # 解析影像、標籤、驗證清單與輸出資料夾
     ap = argparse.ArgumentParser()
     ap.add_argument("--images", default=str(FRAMES_5SEC_DIR))
     ap.add_argument("--labels", default=str(LABELS_5SEC_DIR))
@@ -51,6 +53,7 @@ def main():
         print("請先執行：python src\\labelme_to_yolo.py")
         return
 
+    # 讀取驗證集檔名清單
     val_names = set()
     if Path(args.val_list).exists():
         val_names = {
@@ -67,6 +70,7 @@ def main():
         (out / "images" / split).mkdir(parents=True, exist_ok=True)
         (out / "labels" / split).mkdir(parents=True, exist_ok=True)
 
+    # 複製標籤與影像，統計各分割的框數
     counts = {name: 0 for name in CLASS_NAMES}
     stats = {"train": 0, "val": 0}
     missing_labels = 0
@@ -101,6 +105,7 @@ def main():
             except OSError:
                 shutil.copy2(img_path, dst)
 
+    # 寫出 Ultralytics 需要的 data.yaml
     data = {
         "path": str(out).replace("\\", "/"),
         "train": "images/train",
@@ -110,6 +115,7 @@ def main():
     with open(out / "data.yaml", "w", encoding="utf-8") as f:
         yaml.safe_dump(data, f, allow_unicode=True, sort_keys=False)
 
+    # 輸出建立結果
     print(f"\n完成：train {stats['train']} 張、val {stats['val']} 張")
     if missing_labels:
         print(f"警告：{missing_labels} 張沒有標籤檔，已寫成空標籤（負樣本）。")

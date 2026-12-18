@@ -15,6 +15,17 @@ import android.widget.ImageView;
  */
 public class ZoomImageView extends ImageView {
 
+    /** 未放大時左右滑動切換上一張／下一張的 callback。 */
+    public interface OnSwipeListener {
+        void onSwipeLeft();
+        void onSwipeRight();
+    }
+
+    private OnSwipeListener swipeListener;
+    private boolean swipeTracking = false;
+    private float downX = 0f;
+    private float downY = 0f;
+
     private final Matrix matrix = new Matrix();
     private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final ScaleGestureDetector scaleDetector;
@@ -80,6 +91,10 @@ public class ZoomImageView extends ImageView {
                 });
     }
 
+    public void setOnSwipeListener(OnSwipeListener listener) {
+        swipeListener = listener;
+    }
+
     /** 重新完整適配到目前畫面大小（例如螢幕旋轉後）。 */
     public void resetToFit() {
         fitPending = true;
@@ -133,8 +148,34 @@ public class ZoomImageView extends ImageView {
         if (currentBitmap == null) {
             return super.onTouchEvent(event);
         }
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            swipeTracking = event.getPointerCount() == 1;
+            downX = event.getX();
+            downY = event.getY();
+        } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
+            swipeTracking = false;
+        }
         scaleDetector.onTouchEvent(event);
         gestureDetector.onTouchEvent(event);
+        if (action == MotionEvent.ACTION_UP) {
+            if (swipeTracking && swipeListener != null
+                    && currentScale <= minScale * 1.05f) {
+                float dx = event.getX() - downX;
+                float dy = event.getY() - downY;
+                float threshold = getResources().getDisplayMetrics().density * 60f;
+                if (Math.abs(dx) > threshold && Math.abs(dx) > Math.abs(dy) * 1.5f) {
+                    if (dx < 0) {
+                        swipeListener.onSwipeLeft();
+                    } else {
+                        swipeListener.onSwipeRight();
+                    }
+                }
+            }
+            swipeTracking = false;
+        } else if (action == MotionEvent.ACTION_CANCEL) {
+            swipeTracking = false;
+        }
         return true;
     }
 

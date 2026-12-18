@@ -23,7 +23,9 @@ from config import (
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff"}
 
 
+# 主程式：解析參數、檢查所有影像的 OBB 標籤格式並輸出統計
 def main():
+    # 解析影像、標籤與驗證清單路徑
     ap = argparse.ArgumentParser()
     ap.add_argument("--images", default=str(FRAMES_5SEC_DIR))
     ap.add_argument("--labels", default=str(LABELS_5SEC_DIR))
@@ -38,6 +40,7 @@ def main():
         print(f"找不到影像：{image_dir}")
         return
 
+    # 逐一檢查標籤檔並累計統計
     counts = [0] * NUM_CLASSES
     missing_labels = 0
     empty_labels = 0
@@ -56,6 +59,7 @@ def main():
             empty_labels += 1
             continue
 
+        # 檢查每行格式：9 欄、數字、類別與座標範圍、面積不為 0
         for line_no, line in enumerate(lines, 1):
             parts = line.split()
             if len(parts) != 9:
@@ -90,6 +94,7 @@ def main():
             counts[cls] += 1
             total_boxes += 1
 
+    # 輸出檢查結果摘要
     print(f"影像：{len(images)} 張")
     print(f"缺少標籤檔：{missing_labels}")
     print(f"空標籤（負樣本）：{empty_labels}")
@@ -105,6 +110,7 @@ def main():
         for item in invalid[:10]:
             print(f"  {item}")
 
+    # 檢查驗證清單中的影像是否存在
     val_list = Path(args.val_list)
     if val_list.exists():
         names = {line.strip() for line in
@@ -115,6 +121,7 @@ def main():
         for name in missing[:5]:
             print(f"  [缺] {name}")
 
+    # 依檢查結果給出可否訓練的提示
     if missing_labels or invalid:
         print("\n[警告] 有缺標籤或格式錯誤，請先修正再訓練。")
     else:

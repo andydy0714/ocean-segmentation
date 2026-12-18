@@ -46,6 +46,7 @@ def fallback_box(pts):
     return np.array([[x1, y1], [x2, y1], [x2, y2], [x1, y2]], np.float32)
 
 
+# 單一 LabelMe shape → 旋轉框四角點（支援多邊形、矩形、圓形、線條）
 def shape_to_obb(shape):
     """回傳 4 個角點 (4,2)，或 None。"""
     pts = np.array(shape.get("points", []), dtype=np.float32)
@@ -81,7 +82,9 @@ def shape_to_obb(shape):
     return None
 
 
+# 主程式：把 annotations 裡所有 LabelMe JSON 轉成 YOLO-OBB txt
 def main():
+    # 解析 JSON、影像與輸出標籤路徑
     ap = argparse.ArgumentParser()
     ap.add_argument("--jsons", default="data/annotations")
     ap.add_argument("--images", default="data/frames_5sec")
@@ -114,6 +117,7 @@ def main():
                 continue
             H, W = img.shape[:2]
 
+        # 轉換每個 shape：背景/忽略類別跳過，其餘轉成 class + 8 個正規化座標
         lines = []
         for shape in data.get("shapes", []):
             raw = str(shape.get("label", "")).strip()
@@ -142,9 +146,11 @@ def main():
             lines.append(f"{cls} {values}")
             counts[CLASS_NAMES[cls]] += 1
 
+        # 寫出每張圖的 YOLO-OBB 標籤（空字串代表純海/無物件）
         (out_dir / f"{jf.stem}.txt").write_text("\n".join(lines), encoding="utf-8")
         ok += 1
 
+    # 輸出轉換統計
     print(f"完成：{ok} 個 JSON → {out_dir}")
     for name, count in counts.items():
         print(f"  {name:6s} {count} 個旋轉框")

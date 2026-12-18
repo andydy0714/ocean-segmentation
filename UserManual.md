@@ -14,7 +14,9 @@
 | `data\labels_5sec_obb\` | 轉出的 YOLO-OBB 標籤（txt） |
 | `data\Inference_5sec\` | 要推論的影格 |
 | `data\yolo_obb_dataset\` | 訓練用 images/labels + data.yaml |
-| `models\obb\best.pt` | 正式權重 |
+| `models\obb\best.pt` | YOLO-OBB 正式權重 |
+| `models\classifier\` | 純海分類器權重（MobileNetV3-Small）與評估結果 |
+| `android\` | Android App 專案（NCNN、Java + JNI + C++） |
 
 ---
 
@@ -25,6 +27,22 @@ python src\extract_frames.py --input data\videos --out data\frames_5sec --fps 0.
 ```
 
 `--fps 0.2` 約每 5 秒一張；`--dedup` 越大越嚴格，留下的影格越少。
+
+### 補抽純海影格（給分類器用）
+
+已人工確認的純海時間區段可一次抽出並建立空的 LabelMe JSON（`shapes=[]`）：
+
+```powershell
+python src\extract_pure_ocean.py --all
+```
+
+也可以指定單一影片區段：
+
+```powershell
+python src\extract_pure_ocean.py --video data\videos\某影片.mp4 --start 45.0 --end 51.5 --interval 0.25
+```
+
+抽完要重跑第 3 步 `labelme_to_obb.py`，讓新增的純海圖也產生空標籤 txt。
 
 ---
 
@@ -59,6 +77,7 @@ python src\labelme_to_obb.py
 - 讀 `data\annotations\`，輸出 `data\labels_5sec_obb\`
 - 多邊形會用最小外接旋轉矩形轉成 **4 個角點**
 - ocean / sky / ignore 會跳過；未知標籤會印出警告
+- 純海圖（`shapes=[]`）會輸出空標籤檔，代表沒有物件（分類器的 ocean 類別）
 
 OBB 標籤每行 9 個數字：
 
@@ -191,6 +210,49 @@ python src\predict.py --checkpoint models\obb\best.pt --dir data\Inference_5sec 
 
 執行時每張顯示用時，最後印總計與平均。
 
+### 推論評估（Precision）
+
+預設會讀 `data\annotations\` 裡同檔名的 LabelMe JSON 當答案，在最後印出：
+
+```
+框 Precision（預測框中心落在真值框內算命中、不看類別，以最終畫出的框為準）：
+  Precision = TP / (TP + FP) = ...
+```
+
+- 真值框：LabelMe 多邊形轉成 `minAreaRect` 最小外接旋轉框，忽略 ocean / sky / ignore
+- 命中條件：最終畫出的預測框中心點落在任何一個真值旋轉框內（不限一對一、不看類別）
+- 評估用的是最後畫出來的框，所以會受 `--conf`、`--class-thr`、`--iou`（NMS）與快速篩選影響
+- `--annotations`：標註資料夾，預設 `data\annotations`；給 `""` 可關閉評估
+- `--iou`：NMS IoU 門檻（預設 0.5，所有類別共用，使用旋轉四邊形實際重疊 IoU）
+
+---
+
+## 純海分類器（MobileNetV3-Small）
+
+Android 端已改用分類器做第一道篩選：先判斷整張圖是不是純海，有物件才送 YOLO-OBB 畫框。
+
+### 訓練
+
+```powershell
+python src\train_ocean_classifier.py --deploy --epochs 30 --lr 0.0002
+```
+
+- 資料：`data\frames_5sec` + `data\labels_5sec_obb`（空標籤 = 純海 ocean，有框 = object）
+- 前處理：整張圖等比縮到 224 長邊、灰 114 padding 成 224×224、ImageNet 正規化
+- 訓練時做顏色/亮度/對比/gamma/翻轉/模擬水面陽光反射等增強
+- `--deploy`：把所有已知純海時間窗都納入訓練（每個時間窗抽 25% 當 val）；不加這個參數則依 `OCEAN_WINDOWS` 保留未見過的時間窗做 test
+- 輸出：`models\classifier\mobilenetv3_small_ocean.pt`、`metrics.json`
+
+目前純海場景資料仍有限（6 段短時間窗），準確率待之後補更多真實純海影片／照片再加強。
+
+### 匯出成 NCNN 並放進 Android
+
+```powershell
+python src\export_ocean_classifier.py --copy-to-android
+```
+
+輸出 `ocean_gate_224/model.ncnn.param` / `model.ncnn.bin`（FP16）並複製到 `android\app\src\main\assets\ocean_gate_224\`。
+
 ---
 
 ## 模型與速度
@@ -205,12 +267,46 @@ python src\predict.py --checkpoint models\obb\best.pt --dir data\Inference_5sec 
 
 ---
 
-## 手機部署
+## 手機部署（Android，NCNN）
 
-1. 匯出 TFLite：`yolo export model=models\obb\best.pt format=tflite int8=True`
-2. Android 用 TFLite / LiteRT，優先 GPU delegate，退回 NNAPI / CPU
-3. 旋轉框輸出是 4 個角點，可直接畫多邊形
-4. 實測目標：單張 4K 在 60 秒內（實際上會遠低於）
+Android 專案在 `android\`，套件名稱 `com.ocean.segmentation`，用 NCNN 在手機 CPU 上推論（不是 TFLite）。
+
+### 模型
+
+- `assets\ocean_gate_224\`：MobileNetV3-Small 純海分類器（NCNN FP16，約 3MB）
+- `assets\full_1280\`：YOLO11n-OBB 完整推論模型（1280 輸入）
+- 舊的 `gate_480` OBB 篩選已移除
+
+推論流程：
+
+1. 解碼小圖（長邊約 224）→ 分類器算出「有物件」機率
+2. 機率 < 0.01 → 視為純海，直接顯示 0 個物件，不跑 OBB
+3. 機率 ≥ 0.01 → 解 1280 圖跑 YOLO-OBB、畫旋轉框
+
+### 建置與安裝
+
+```powershell
+cd android
+.\gradlew.bat assembleDebug
+```
+
+APK（依 ABI 分開打包）：
+
+- 手機：`android\app\build\outputs\apk\debug\app-arm64-v8a-debug.apk`
+- 模擬器：`android\app\build\outputs\apk\debug\app-x86_64-debug.apk`
+
+```powershell
+adb install -r app\build\outputs\apk\debug\app-arm64-v8a-debug.apk
+```
+
+### App 功能與計時
+
+- 左上「選擇圖片」選圖推論
+- 右上「辨識結果」：瀏覽已儲存結果（點擊可縮放、左右滑動切換、長按多選刪除圖片與 JSON）
+- 右上「設定」：自動儲存開關；開啟後有物件時會把結果圖與 JSON 存到 App 專屬 `seg_picture` 資料夾（不會出現在系統相簿）
+- 狀態列顯示：篩選耗時、解碼耗時、推論耗時、畫框耗時、全部耗時、物件數
+- 支援橫屏；結果圖可雙指縮放、拖曳、雙擊放大／還原
+- 啟動 logcat 會印出 CPU/執行緒/FP16 設定與 `gate p_object=...` 分類器機率：`adb logcat -s OceanSeg`
 
 ---
 
@@ -227,3 +323,6 @@ A：長網的軸對齊矩形會框住大量空白；OBB 的旋轉框貼合度好
 
 **Q：想回到舊的軸對齊偵測或語意分割？**
 A：舊程式在 `legacy\yolo_detect\`、`legacy\deeplab\`；權重在 `models\legacy_*\`。
+
+**Q：Android 上純海圖沒有被跳過、還是很慢？**
+A：分類器目前純海訓練資料只有 6 段短時間窗，遇到沒見過的海面可能仍判成「有物件」而進入 OBB（只會變慢、不會漏框）。可用 `adb logcat -s OceanSeg` 看 `gate p_object` 機率；補更多真實純海資料重新訓練即可改善。

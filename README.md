@@ -80,8 +80,8 @@ python src\predict.py --checkpoint models\obb\best.pt --dir data\Inference_5sec 
 
 - 套件名稱：`com.ocean.segmentation`
 - 架構：`arm64-v8a`（實機）＋ `x86_64`（模擬器）
-- 模型：`best_480`（快速篩選 480×480）與 `best_1280`（完整 OBB 推論 1280×1280），FP16 各約 5MB，放在 `android\app\src\main\assets\`
-- 推論流程與桌面版一致：先跑 480 篩選，若無物件就直接跳過；有物件才跑 1280 完整推論並畫旋轉框
+- 模型：`ocean_gate_224`（MobileNetV3-Small 純海分類器，224×224，NCNN FP16 約 3MB）與 `full_1280`（YOLO11n-OBB 完整推論 1280×1280），放在 `android\app\src\main\assets\`
+- 推論流程：先解碼小圖跑分類器，有物件機率高於門檻才解 1280 圖跑完整 OBB 推論並畫旋轉框；分類器訓練/匯出程式見 `src\train_ocean_classifier.py`、`src\export_ocean_classifier.py`
 
 ### 需求
 
@@ -99,8 +99,8 @@ cd android
 ```
 
 APK 產出位置（依 ABI 分開打包）：
-- 手機（實機）：`android\app\build\outputs\apk\debug\app-arm64-v8a-debug.apk`，約 16MB
-- 模擬器（x86_64）：`android\app\build\outputs\apk\debug\app-x86_64-debug.apk`，約 30MB
+- 手機（實機）：`android\app\build\outputs\apk\debug\app-arm64-v8a-debug.apk`，約 20MB
+- 模擬器（x86_64）：`android\app\build\outputs\apk\debug\app-x86_64-debug.apk`，約 50MB
 
 ```powershell
 adb install -r app\build\outputs\apk\debug\app-arm64-v8a-debug.apk
@@ -114,8 +114,9 @@ adb install -r app\build\outputs\apk\debug\app-arm64-v8a-debug.apk
 2. 啟動模擬器後安裝上面的 APK。
 3. 推一張測試圖到模擬器：`adb push path\to\test.jpg /sdcard/Pictures/`
 4. 開啟 App → 點「選擇圖片」→ 選 `test.jpg`。
-5. 狀態列會顯示「篩選耗時 X ms，全部耗時 Y ms，N個物件」，圖片上會疊加旋轉框與類別分數。
+5. 狀態列會顯示「篩選耗時 X ms，解碼耗時 X ms，推論耗時 X ms，畫框耗時 X ms，全部耗時 X ms，N個物件」，圖片上會疊加旋轉框與類別分數。
 6. 結果圖可雙指縮放（1x～8x）、單指拖曳平移、雙擊放大／還原。
+7. 右上角「辨識結果」可瀏覽／刪除已儲存結果；「設定」可開關自動儲存（存到 App 專屬 `seg_picture` 資料夾）。
 
 > 模擬器是軟體模擬，速度僅供功能驗證；Galaxy S24 Ultra 實機會明顯更快。
 > 模擬器與其系統映像不會被打包進 APK，不影響 APK 大小。

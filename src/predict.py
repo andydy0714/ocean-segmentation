@@ -31,8 +31,10 @@ from config import (
     OUTPUTS_DIR,
 )
 
+# 支援的影像副檔名
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff"}
 
+# 旋轉框實際重疊 IoU，用於 NMS 後處理
 def polygon_iou(poly_a, poly_b):
     """兩個凸四邊形的實際重疊 IoU（旋轉框）。"""
     pa = np.asarray(poly_a, dtype=np.float32).reshape(-1, 2)
@@ -50,6 +52,7 @@ def polygon_iou(poly_a, poly_b):
     return inter / uni if uni > 0.0 else 0.0
 
 
+# 評估用真值框：讀 LabelMe JSON 並轉成最小外接旋轉框
 def load_gt_boxes(json_path):
     """讀 LabelMe JSON，轉成真值旋轉框（4x2 角點），忽略 ocean / sky / ignore。"""
     from labelme_to_obb import shape_to_obb
@@ -71,6 +74,7 @@ def load_gt_boxes(json_path):
     return boxes
 
 
+# Precision 評估：每個最終預測框的中心是否落在任何真值框內
 def eval_precision(objects, gt_boxes):
     """以最終畫出的框對真值旋轉框評估（不看類別、不限一對一）。
 
@@ -97,6 +101,7 @@ def eval_precision(objects, gt_boxes):
     return tp, fp
 
 
+# 後處理 NMS：同類別重疊過高的框只留分數最高者
 def nms_objects(objects, iou_thr):
     """所有類別共用：依分數由高到低，同類別重疊超過 iou_thr 的框只留最高分的那個。"""
     kept = []
@@ -272,6 +277,7 @@ def process_image(model, path, args):
                 found = (len(obb) if obb is not None else 0) + \
                         (len(boxes) if boxes is not None else 0)
 
+                # 快速篩選沒抓到任何物件：視為純海，直接跳過完整推論
                 if found == 0:
                     # 0 物件：直接跳過，不寫任何檔案
                     return 0, time.perf_counter() - t_start, True, []
@@ -282,6 +288,7 @@ def process_image(model, path, args):
         return 0, 0.0, False, None
     H, W = img.shape[:2]
 
+    # 完整推論：YOLO-OBB 偵測旋轉框
     results = model.predict(
         source=img,
         imgsz=args.imgsz,
@@ -295,6 +302,7 @@ def process_image(model, path, args):
     r = results[0]
     objects = []
 
+    # 整理 OBB 結果：套用類別門檻、最小面積，再做旋轉框 NMS
     obb = getattr(r, "obb", None)
     if obb is not None and len(obb) > 0:
         polygons = obb.xyxyxyxy.cpu().numpy()      # [N, 4, 2]
@@ -326,7 +334,7 @@ def process_image(model, path, args):
             })
         objects = nms_objects(objects, args.iou)
     else:
-        # 備援：舊的軸對齊偵測權重
+        # 備援：若載入的是舊的軸對齊偵測權重，改用一般矩形整理
         boxes = getattr(r, "boxes", None)
         if boxes is not None and len(boxes) > 0:
             xyxy = boxes.xyxy.cpu().numpy()
@@ -353,6 +361,7 @@ def process_image(model, path, args):
 
     stem = path.stem
 
+    # 畫框與輸出：只有指定 --out 且真的有物件時才寫圖/JSON
     if args.out is not None and not args.json_only and objects:
         overlay = img.copy()
         for obj in objects:
@@ -370,6 +379,7 @@ def process_image(model, path, args):
 
     elapsed = time.perf_counter() - t_start
 
+    # 輸出 JSON（記錄圖片尺寸、物件框、總耗時）
     if args.out is not None and objects:
         with open(args.out / f"{stem}.json", "w", encoding="utf-8") as f:
             json.dump({
@@ -386,6 +396,7 @@ def process_image(model, path, args):
     return len(objects), elapsed, prefiltered, objects
 
 
+# 把 --image 或 --dir 轉成要推論的圖片清單（遞迴搜尋影像檔）
 def iter_images(path):
     p = Path(path)
     if p.is_file():
@@ -393,7 +404,9 @@ def iter_images(path):
     return sorted(x for x in p.rglob("*") if x.suffix.lower() in IMAGE_EXTS)
 
 
+# 主程式：載入模型、逐張推論、輸出結果並彙整 Precision 評估
 def main():
+    # 解析命令列參數（推論門檻、篩選設定、輸出與評估選項）
     ap = argparse.ArgumentParser()
     ap.add_argument("--checkpoint", default=str(DEFAULT_WEIGHTS))
     ap.add_argument("--image", help="單張影像")
@@ -444,6 +457,7 @@ def main():
     if args.out is not None:
         args.out.mkdir(parents=True, exist_ok=True)
 
+    # 載入 YOLO 模型
     from ultralytics import YOLO
     model = YOLO(str(ckpt))
 
@@ -468,6 +482,7 @@ def main():
 
     args.base_conf = min([args.conf] + list(args.class_thr.values()))
 
+    # 建立 LabelMe JSON 索引（用檔名 stem 對應圖片），供 Precision 評估
     gt_index = {}
     if args.annotations:
         ann_dir = Path(args.annotations)
@@ -487,6 +502,7 @@ def main():
     fp_total = 0
     eval_images = 0
     n = len(images)
+    # 逐張影像推論，並累計耗時、物件數與評估結果
     for idx, p in enumerate(images, 1):
         count, dt, prefiltered, objects = process_image(model, p, args)
         total_boxes += count
@@ -498,6 +514,7 @@ def main():
             full_count += 1
             full_time += dt
 
+        # 有對應標註時，比對最終畫出的框計算 TP/FP
         if objects is not None and p.stem in gt_index:
             gt_boxes = load_gt_boxes(gt_index[p.stem])
             tp, fp = eval_precision(objects, gt_boxes)
@@ -508,6 +525,7 @@ def main():
         suffix = "（快速篩選）" if prefiltered else ""
         print(f"[{idx}/{n}] {p.name}: {count} 個物件, {dt * 1000:.0f} ms{suffix}")
 
+    # 輸出整體時間統計
     print(f"\n共 {n} 張，{total_boxes} 個物件，總計 {total_time:.2f}s"
           f"（平均 {total_time / n * 1000:.1f} ms/張）")
     if gate_count:
@@ -521,6 +539,7 @@ def main():
     else:
         print("未指定 --out，沒有寫入任何檔案。")
 
+    # 輸出 Precision 評估結果與本次使用的門檻
     if eval_images > 0:
         print("\n框 Precision（預測框中心落在真值框內算命中、不看類別，"
               "以最終畫出的框為準）：")

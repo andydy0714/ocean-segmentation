@@ -6,10 +6,29 @@
 
 #include <ncnn/net.h>
 #include <ncnn/cpu.h>
+#include <ncnn/gpu.h>
+
+// 預編譯 glslang 使用較新 libc++ 的 __hash_memory，NDK 28 的 libc++ 尚未提供；
+// 提供 FNV-1a 版本以滿足連結（只用於 glslang 內部 hash table）。
+namespace std {
+inline namespace __ndk1 {
+size_t __hash_memory(const void* ptr, size_t len) noexcept {
+    const unsigned char* p = static_cast<const unsigned char*>(ptr);
+    size_t h = 1469598103934665603ULL;
+    for (size_t i = 0; i < len; ++i) {
+        h ^= p[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+}
+}
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -20,9 +39,10 @@
 static ncnn::Net g_gate;
 static ncnn::Net g_full;
 
-static const int GATE_SIZE = 480;
-static const int FULL_SIZE = 1280;
+static const int GATE_SIZE = 224;   // 純海分類器輸入尺寸 MobileNetV3-Small
+static const int FULL_SIZE = 1280;  // OBB 完整推論輸入尺寸
 static const int NUM_CLASSES = 5;
+static const float GATE_OCEAN_THRESHOLD = 0.01f;  // 有物件機率低於此值視為純海
 
 static const char* CLASS_NAMES[NUM_CLASSES] = {"fish", "boat", "bird", "net", "other"};
 static const float CLASS_THRESHOLDS[NUM_CLASSES] = {0.5f, 0.5f, 0.5f, 0.35f, 0.5f};
@@ -111,6 +131,28 @@ static ncnn::Mat preprocess(JNIEnv* env, jobject bitmap, int target, Letterbox& 
     lb.pad_x = (target - lb.rw) / 2;
     lb.pad_y = (target - lb.rh) / 2;
 
+    // 常見情況：解碼出來的圖已經長邊等於模型輸入（例如 1280×720），
+    // 不需要 resize，直接逐列轉 RGBA→RGB float 並填進 letterbox 緩衝，省一次縮放與複製
+    if (lb.rw == w && lb.rh == h) {
+        ncnn::Mat in(target, target, 3);
+        in.fill(114.0f / 255.0f);
+        const float inv = 1.0f / 255.0f;
+        #pragma omp parallel for schedule(static)
+        for (int y = 0; y < h; ++y) {
+            const unsigned char* srow = src + static_cast<size_t>(y) * w * 4;
+            float* rrow = in.channel(0).row(lb.pad_y + y) + lb.pad_x;
+            float* grow = in.channel(1).row(lb.pad_y + y) + lb.pad_x;
+            float* brow = in.channel(2).row(lb.pad_y + y) + lb.pad_x;
+            for (int x = 0; x < w; ++x) {
+                rrow[x] = srow[4 * x] * inv;
+                grow[x] = srow[4 * x + 1] * inv;
+                brow[x] = srow[4 * x + 2] * inv;
+            }
+        }
+        AndroidBitmap_unlockPixels(env, bitmap);
+        return in;
+    }
+
     ncnn::Mat resized = ncnn::Mat::from_pixels_resize(
         src, ncnn::Mat::PIXEL_RGBA2RGB, w, h, lb.rw, lb.rh);
     AndroidBitmap_unlockPixels(env, bitmap);
@@ -130,6 +172,63 @@ static ncnn::Mat preprocess(JNIEnv* env, jobject bitmap, int target, Letterbox& 
     return in;
 }
 
+// 純海分類器前處理：等比縮到 224×224 內、灰 114 padding、
+// ImageNet mean/std 正規化（需與 PC 訓練時的 letterbox 前處理一致）
+static ncnn::Mat preprocess_classifier(JNIEnv* env, jobject bitmap, int target) {
+    AndroidBitmapInfo info;
+    if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS) {
+        return ncnn::Mat();
+    }
+    if (info.format != ANDROID_BITMAP_FORMAT_RGBA_8888) {
+        return ncnn::Mat();
+    }
+    void* pixels = nullptr;
+    if (AndroidBitmap_lockPixels(env, bitmap, &pixels) != 0 || pixels == nullptr) {
+        return ncnn::Mat();
+    }
+
+    int w = static_cast<int>(info.width);
+    int h = static_cast<int>(info.height);
+    const unsigned char* src = static_cast<const unsigned char*>(pixels);
+
+    std::vector<unsigned char> tight;
+    if (info.stride != static_cast<uint32_t>(w * 4)) {
+        tight.resize(static_cast<size_t>(w) * h * 4);
+        for (int y = 0; y < h; ++y) {
+            memcpy(&tight[static_cast<size_t>(y) * w * 4],
+                   src + static_cast<size_t>(y) * info.stride,
+                   static_cast<size_t>(w) * 4);
+        }
+        src = tight.data();
+    }
+
+    float scale = std::min(static_cast<float>(target) / w, static_cast<float>(target) / h);
+    int rw = static_cast<int>(roundf(w * scale));
+    int rh = static_cast<int>(roundf(h * scale));
+    int pad_x = (target - rw) / 2;
+    int pad_y = (target - rh) / 2;
+
+    ncnn::Mat resized = ncnn::Mat::from_pixels_resize(
+        src, ncnn::Mat::PIXEL_RGBA2RGB, w, h, rw, rh);
+    AndroidBitmap_unlockPixels(env, bitmap);
+
+    ncnn::Mat in(target, target, 3);
+    in.fill(114.0f);
+    for (int c = 0; c < 3; ++c) {
+        for (int y = 0; y < rh; ++y) {
+            float* dst = in.channel(c).row(pad_y + y) + pad_x;
+            const float* src_row = resized.channel(c).row(y);
+            memcpy(dst, src_row, static_cast<size_t>(rw) * sizeof(float));
+        }
+    }
+
+    const float mean_vals[3] = {0.485f * 255.f, 0.456f * 255.f, 0.406f * 255.f};
+    const float norm_vals[3] = {
+        1.0f / (0.229f * 255.f), 1.0f / (0.224f * 255.f), 1.0f / (0.225f * 255.f)};
+    in.substract_mean_normalize(mean_vals, norm_vals);
+    return in;
+}
+
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_ocean_segmentation_MainActivity_nativeInit(
         JNIEnv* env, jclass clazz, jobject asset_manager) {
@@ -140,22 +239,32 @@ Java_com_ocean_segmentation_MainActivity_nativeInit(
     int cpu_count = ncnn::get_cpu_count();
     int big_count = ncnn::get_big_cpu_count();
     int max_threads = cpu_count > 0 ? std::min(cpu_count, 8) : 4;
-    int threads = max_threads;
+    // 實測 S24 Ultra：4 條執行緒＋powersave 2 最快（8 條會變慢）
+    int threads = std::min(max_threads, 4);
     int powersave = 0;
-    if (big_count > 0 && big_count < cpu_count) {
-        if (ncnn::set_cpu_powersave(2) == 0) {
-            powersave = 2;  // 只用大核
-            threads = std::min(big_count, 8);
-        }
+    if (ncnn::set_cpu_powersave(2) == 0) {
+        powersave = 2;  // 只用大核
     }
     if (threads < 1) threads = 1;
 
     bool fp16 = ncnn::cpu_support_arm_asimdhp() || ncnn::cpu_support_x86_f16c();
 
+    // 嘗試啟用 Vulkan GPU：分類器只有 ~2ms 留在 CPU，只有 OBB 完整模型放 GPU
+    bool use_vulkan = false;
+    int gpu_count = 0;
+    int gpu_ret = ncnn::create_gpu_instance();
+    if (gpu_ret == 0) {
+        gpu_count = ncnn::get_gpu_count();
+        use_vulkan = gpu_count > 0;
+    }
+
     g_gate.opt.num_threads = threads;
     g_full.opt.num_threads = threads;
     g_gate.opt.use_vulkan_compute = false;
-    g_full.opt.use_vulkan_compute = false;
+    g_full.opt.use_vulkan_compute = use_vulkan;
+    if (use_vulkan) {
+        g_full.set_vulkan_device(ncnn::get_default_gpu_index());
+    }
     g_gate.opt.use_fp16_packed = fp16;
     g_full.opt.use_fp16_packed = fp16;
     g_gate.opt.use_fp16_storage = fp16;
@@ -163,40 +272,62 @@ Java_com_ocean_segmentation_MainActivity_nativeInit(
     g_gate.opt.use_fp16_arithmetic = fp16;
     g_full.opt.use_fp16_arithmetic = fp16;
 
-    LOGI("cpu=%d big=%d threads=%d powersave=%d fp16=%d",
-         cpu_count, big_count, threads, powersave, fp16 ? 1 : 0);
+    LOGI("cpu=%d big=%d threads=%d powersave=%d fp16=%d vulkan=%d gpu_count=%d gpu_ret=%d",
+         cpu_count, big_count, threads, powersave, fp16 ? 1 : 0,
+         use_vulkan ? 1 : 0, gpu_count, gpu_ret);
+    if (use_vulkan) {
+        LOGI("vulkan gpu: %s", ncnn::get_gpu_info(ncnn::get_default_gpu_index()).device_name());
+    }
 
-    int r1 = g_gate.load_param(mgr, "gate_480/model.ncnn.param");
-    int r2 = g_gate.load_model(mgr, "gate_480/model.ncnn.bin");
+    int r1 = g_gate.load_param(mgr, "ocean_gate_224/model.ncnn.param");
+    int r2 = g_gate.load_model(mgr, "ocean_gate_224/model.ncnn.bin");
     int r3 = g_full.load_param(mgr, "full_1280/model.ncnn.param");
     int r4 = g_full.load_model(mgr, "full_1280/model.ncnn.bin");
-    LOGI("load gate %d/%d full %d/%d", r1, r2, r3, r4);
-    return (r1 == 0 && r2 == 0 && r3 == 0 && r4 == 0) ? JNI_TRUE : JNI_FALSE;
+    LOGI("load gate(classifier) %d/%d full %d/%d", r1, r2, r3, r4);
+    if (r1 != 0 || r2 != 0 || r3 != 0 || r4 != 0) return JNI_FALSE;
+
+    // 啟動時先用空白輸入跑一次 GPU 暖機，避免第一張實際圖片多花 shader/pipeline 編譯時間。
+    // 軟體 Vulkan（模擬器 SwiftShader）會非常慢，直接略過。
+    if (use_vulkan) {
+        const char* gpu_name = ncnn::get_gpu_info(ncnn::get_default_gpu_index()).device_name();
+        bool software_gpu = gpu_name != nullptr
+                && (strstr(gpu_name, "SwiftShader") != nullptr
+                    || strstr(gpu_name, "llvmpipe") != nullptr
+                    || strstr(gpu_name, "Goldfish") != nullptr);
+        if (!software_gpu) {
+            auto t0 = std::chrono::steady_clock::now();
+            ncnn::Mat dummy(FULL_SIZE, FULL_SIZE, 3);
+            dummy.fill(0.0f);
+            ncnn::Extractor ex = g_full.create_extractor();
+            ex.input("in0", dummy);
+            ncnn::Mat out;
+            int wr = ex.extract("out0", out);
+            auto t1 = std::chrono::steady_clock::now();
+            long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
+            LOGI("gpu warmup ret=%d time=%lldms", wr, ms);
+        } else {
+            LOGI("gpu warmup skipped (software gpu)");
+        }
+    }
+    return JNI_TRUE;
 }
 
-extern "C" JNIEXPORT jint JNICALL
+// 純海分類器：回傳「有物件」的機率（0~1）；失敗回傳 -1
+extern "C" JNIEXPORT jfloat JNICALL
 Java_com_ocean_segmentation_MainActivity_nativeGate(
         JNIEnv* env, jclass clazz, jobject bitmap) {
-    Letterbox lb;
-    ncnn::Mat in = preprocess(env, bitmap, GATE_SIZE, lb);
-    if (in.empty()) return -1;
+    ncnn::Mat in = preprocess_classifier(env, bitmap, GATE_SIZE);
+    if (in.empty()) return -1.0f;
 
     ncnn::Extractor ex = g_gate.create_extractor();
     ex.input("in0", in);
     ncnn::Mat out;
-    if (ex.extract("out0", out) != 0) return -2;
+    if (ex.extract("out0", out) != 0) return -1.0f;
+    if (out.data == nullptr) return -1.0f;
 
-    int n = anchor_count(out);
-    int count = 0;
-    for (int i = 0; i < n; ++i) {
-        float best = 0.0f;
-        for (int c = 0; c < NUM_CLASSES; ++c) {
-            float v = probability(out_get(out, 4 + c, i));
-            if (v > best) best = v;
-        }
-        if (best >= 0.01f) ++count;
-    }
-    return count;
+    float logit = static_cast<const float*>(out.data)[0];
+    float prob = 1.0f / (1.0f + expf(-logit));
+    return prob;
 }
 
 // 所有類別共用 NMS：重疊超過此值的同類別框只留最高分

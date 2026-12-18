@@ -21,7 +21,9 @@ from config import (
 )
 
 
+# 主程式：解析訓練參數、訓練 YOLO-OBB 並複製最佳權重
 def main():
+    # 解析訓練參數
     ap = argparse.ArgumentParser()
     ap.add_argument("--data", default=str(YOLO_DATASET_DIR / "data.yaml"))
     ap.add_argument("--model", default="auto",
@@ -47,6 +49,7 @@ def main():
 
     from ultralytics import YOLO
 
+    # 選擇基礎權重：優先用本機的 yolo11n-obb.pt
     if args.model == "auto":
         local = OBB_WEIGHTS_DIR / "yolo11n-obb.pt"
         model_path = str(local) if local.exists() else "yolo11n-obb.pt"
@@ -57,6 +60,7 @@ def main():
     print(f"類別：{', '.join(f'{i}={n}' for i, n in enumerate(CLASS_NAMES))}")
     print(f"基礎權重：{model_path}")
 
+    # 開始訓練 YOLO-OBB
     model = YOLO(model_path)
     model.train(
         data=str(data_path),
@@ -72,6 +76,7 @@ def main():
         resume=args.resume,
     )
 
+    # 把最佳與最後權重複製到 models\obb
     save_dir = Path(model.trainer.save_dir)
     best = save_dir / "weights" / "best.pt"
     last = save_dir / "weights" / "last.pt"
