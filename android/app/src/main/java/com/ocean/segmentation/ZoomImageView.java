@@ -15,17 +15,6 @@ import android.widget.ImageView;
  */
 public class ZoomImageView extends ImageView {
 
-    /** 未放大時左右滑動切換上一張／下一張的 callback。 */
-    public interface OnSwipeListener {
-        void onSwipeLeft();
-        void onSwipeRight();
-    }
-
-    private OnSwipeListener swipeListener;
-    private boolean swipeTracking = false;
-    private float downX = 0f;
-    private float downY = 0f;
-
     private final Matrix matrix = new Matrix();
     private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final ScaleGestureDetector scaleDetector;
@@ -52,6 +41,9 @@ public class ZoomImageView extends ImageView {
                         if (factor == 1f) {
                             return true;
                         }
+                        if (getParent() != null) {
+                            getParent().requestDisallowInterceptTouchEvent(true);
+                        }
                         matrix.postScale(factor, factor, detector.getFocusX(), detector.getFocusY());
                         currentScale = target;
                         clampTranslation();
@@ -64,6 +56,10 @@ public class ZoomImageView extends ImageView {
                 new GestureDetector.SimpleOnGestureListener() {
                     @Override
                     public boolean onScroll(MotionEvent e1, MotionEvent e2, float distanceX, float distanceY) {
+                        // 未放大時不攔截手勢，交給外層 ViewPager2 左右翻頁
+                        if (!isZoomed()) {
+                            return false;
+                        }
                         matrix.postTranslate(-distanceX, -distanceY);
                         clampTranslation();
                         invalidate();
@@ -91,8 +87,8 @@ public class ZoomImageView extends ImageView {
                 });
     }
 
-    public void setOnSwipeListener(OnSwipeListener listener) {
-        swipeListener = listener;
+    private boolean isZoomed() {
+        return currentScale > minScale * 1.01f;
     }
 
     /** 重新完整適配到目前畫面大小（例如螢幕旋轉後）。 */
@@ -150,31 +146,21 @@ public class ZoomImageView extends ImageView {
         }
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
-            swipeTracking = event.getPointerCount() == 1;
-            downX = event.getX();
-            downY = event.getY();
+            // 未放大時允許 ViewPager2 攔截左右滑動；已放大時由本 View 自己平移
+            if (getParent() != null) {
+                getParent().requestDisallowInterceptTouchEvent(isZoomed());
+            }
         } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
-            swipeTracking = false;
+            if (getParent() != null) {
+                getParent().requestDisallowInterceptTouchEvent(true);
+            }
         }
         scaleDetector.onTouchEvent(event);
         gestureDetector.onTouchEvent(event);
-        if (action == MotionEvent.ACTION_UP) {
-            if (swipeTracking && swipeListener != null
-                    && currentScale <= minScale * 1.05f) {
-                float dx = event.getX() - downX;
-                float dy = event.getY() - downY;
-                float threshold = getResources().getDisplayMetrics().density * 60f;
-                if (Math.abs(dx) > threshold && Math.abs(dx) > Math.abs(dy) * 1.5f) {
-                    if (dx < 0) {
-                        swipeListener.onSwipeLeft();
-                    } else {
-                        swipeListener.onSwipeRight();
-                    }
-                }
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            if (getParent() != null) {
+                getParent().requestDisallowInterceptTouchEvent(isZoomed());
             }
-            swipeTracking = false;
-        } else if (action == MotionEvent.ACTION_CANCEL) {
-            swipeTracking = false;
         }
         return true;
     }

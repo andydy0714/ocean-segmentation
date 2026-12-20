@@ -45,6 +45,7 @@ static const int NUM_CLASSES = 5;
 static const float GATE_OCEAN_THRESHOLD = 0.01f;  // 有物件機率低於此值視為純海
 
 static const char* CLASS_NAMES[NUM_CLASSES] = {"fish", "boat", "bird", "net", "other"};
+// 類別門檻（net 維持 0.35）
 static const float CLASS_THRESHOLDS[NUM_CLASSES] = {0.5f, 0.5f, 0.5f, 0.35f, 0.5f};
 
 struct Letterbox {

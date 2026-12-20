@@ -1,12 +1,33 @@
 package com.ocean.segmentation;
 
+import android.app.Activity;
+import android.graphics.Color;
 import android.graphics.Insets;
 import android.os.Build;
+import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
+import android.widget.ImageView;
+import android.widget.TextView;
 
 /** 共用 UI 小工具。 */
 public class UiUtil {
+
+    // 各子頁面共用的返回箭頭（白色背景、簡潔 chevron 圖示）
+    public static View makeBackArrow(final Activity activity) {
+        ImageView arrow = new ImageView(activity);
+        arrow.setImageResource(R.drawable.ic_back);
+        arrow.setBackgroundColor(Color.WHITE);
+        arrow.setPadding(20, 12, 12, 12);
+        arrow.setContentDescription("返回");
+        arrow.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                activity.finish();
+            }
+        });
+        return arrow;
+    }
 
     /** 避開狀態列／導覽列，四邊加上 basePadding + 系統列留白。 */
     public static void applySystemBarPadding(final View v, final int basePadding) {

@@ -1,7 +1,10 @@
 package com.ocean.segmentation;
 
+import android.Manifest;
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.res.AssetManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -15,31 +18,41 @@ import android.media.ExifInterface;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import android.provider.MediaStore;
-import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
 import android.util.Log;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.TextView;
+
+import androidx.viewpager2.widget.ViewPager2;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedInputStream;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.FileDescriptor;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Locale;
 
 public class MainActivity extends Activity {
@@ -52,11 +65,29 @@ public class MainActivity extends Activity {
     private static native float nativeGate(Bitmap bitmap);
     private static native String nativeDetect(Bitmap bitmap);
 
-    // 分類器輸出的「有物件」機率低於此值就視為純海（與 models/classifier 訓練結果一致）
+    // 分類器輸出的「有物件」機率低於此值就視為純海
     private static final float GATE_OCEAN_THRESHOLD = 0.01f;
+    private static final int REQ_CAMERA = 2;
 
     private TextView status;
-    private ZoomImageView imageView;
+    private ViewPager2 previewPager;
+    private ImagePagerAdapter previewAdapter;
+    private LinearLayout topBar;
+    private Button pickButton;
+    private FrameLayout autoButton;
+    private TextView autoLabel;
+    private View autoPause;
+    private ProgressBar autoProgress;
+    private TextView hintText;
+
+    // 主頁歷史圖片（prev_image），新的在最左邊
+    private final List<File> history = new ArrayList<>();
+    // 暫時顯示圖片（例如純海篩選結果）對應的耗時文字
+    private String tempTiming;
+
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private AutoCaptureManager captureManager;
+    private boolean capturing = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -64,41 +95,49 @@ public class MainActivity extends Activity {
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(32, 32, 32, 32);
 
-        LinearLayout topBar = new LinearLayout(this);
+        // 頂部右側：辨識結果與設定圖示按鈕
+        topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
+        View topSpacer = new View(this);
+        topBar.addView(topSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
 
-        Button pickButton = new Button(this);
-        pickButton.setText("選擇圖片");
-        pickButton.setTextSize(12);
-        pickButton.setAllCaps(false);
-        pickButton.setPadding(24, 0, 24, 0);
-        pickButton.setMinWidth(0);
-        pickButton.setMinimumWidth(0);
-        pickButton.setMinHeight(0);
-        pickButton.setMinimumHeight(0);
-        topBar.addView(pickButton, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)));
-
-        View spacer = new View(this);
-        topBar.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+        // 拍照圖庫（自動拍照原圖），放在辨識結果左邊
+        View captureGalleryBtn = makeIconButton("拍照圖庫", R.drawable.ic_camera,
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        if (!capturing) {
+                            Intent intent = new Intent(MainActivity.this, GalleryActivity.class);
+                            intent.putExtra(GalleryActivity.EXTRA_AUTO_CAPTURE, true);
+                            startActivity(intent);
+                        }
+                    }
+                });
+        topBar.addView(captureGalleryBtn);
 
         View galleryBtn = makeIconButton("辨識結果", R.drawable.ic_gallery,
                 new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
-                        startActivity(new Intent(MainActivity.this, GalleryActivity.class));
+                        if (!capturing) {
+                            startActivity(new Intent(MainActivity.this, GalleryActivity.class));
+                        }
                     }
                 });
-        topBar.addView(galleryBtn);
+        LinearLayout.LayoutParams galleryLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        galleryLp.leftMargin = dp(4);
+        topBar.addView(galleryBtn, galleryLp);
 
         View settingsBtn = makeIconButton("設定", R.drawable.ic_settings,
                 new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
-                        startActivity(new Intent(MainActivity.this, SettingsActivity.class));
+                        if (!capturing) {
+                            startActivity(new Intent(MainActivity.this, SettingsActivity.class));
+                        }
                     }
                 });
         LinearLayout.LayoutParams settingsLp = new LinearLayout.LayoutParams(
@@ -111,50 +150,169 @@ public class MainActivity extends Activity {
         status.setText("載入模型中...");
         status.setPadding(0, dp(4), 0, dp(4));
 
-        imageView = new ZoomImageView(this);
+        // 主預覽區：ViewPager2 左右滑動切換歷史圖片，每頁可直接縮放、拖曳
+        previewPager = new ViewPager2(this);
+        previewPager.setOrientation(ViewPager2.ORIENTATION_HORIZONTAL);
+        previewPager.setOffscreenPageLimit(1);
+        previewPager.setBackgroundColor(0xFFF5F5F5);
+        previewAdapter = new ImagePagerAdapter(this, 0xFFF5F5F5);
+        previewPager.setAdapter(previewAdapter);
+        // 左右滑動切換圖片時，上方耗時訊息同步換成該張圖片對應的耗時
+        previewPager.registerOnPageChangeCallback(new ViewPager2.OnPageChangeCallback() {
+            @Override
+            public void onPageSelected(int position) {
+                updateTimingForPosition(position);
+            }
+        });
+
+        // 底部白色按鈕框：上方置中顯示流程提示小字，下方為選擇圖片與自動拍照按鈕
+        LinearLayout bottomWrap = new LinearLayout(this);
+        bottomWrap.setOrientation(LinearLayout.VERTICAL);
+        bottomWrap.setGravity(Gravity.CENTER_HORIZONTAL);
+        bottomWrap.setBackgroundColor(Color.WHITE);
+        bottomWrap.setPadding(0, dp(6), 0, dp(10));
+
+        hintText = new TextView(this);
+        hintText.setTextSize(12);
+        hintText.setTextColor(0xFF888888);
+        hintText.setGravity(Gravity.CENTER);
+        hintText.setPadding(dp(12), 0, dp(12), dp(4));
+        bottomWrap.addView(hintText, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout bottomRow = new LinearLayout(this);
+        bottomRow.setOrientation(LinearLayout.HORIZONTAL);
+        bottomRow.setGravity(Gravity.CENTER);
+
+        // 兩個按鈕共用相同的白底圆角外框樣式與寬高
+        android.graphics.drawable.GradientDrawable pillBg =
+                new android.graphics.drawable.GradientDrawable();
+        pillBg.setColor(0xFFFFFFFF);
+        pillBg.setCornerRadius(dp(22));
+        pillBg.setStroke(Math.max(1, dp(1)), 0xFFDDDDDD);
+
+        pickButton = new Button(this);
+        pickButton.setText("選擇圖片");
+        pickButton.setTextSize(14);
+        pickButton.setTextColor(0xFF222222);
+        pickButton.setAllCaps(false);
+        pickButton.setBackground(pillBg);
+        pickButton.setPadding(dp(16), 0, dp(16), 0);
+        pickButton.setMinWidth(0);
+        pickButton.setMinimumWidth(0);
+        pickButton.setMinHeight(0);
+        pickButton.setMinimumHeight(0);
+        pickButton.setHapticFeedbackEnabled(true);
+        pickButton.setStateListAnimator(null);
+        pickButton.setElevation(0f);
+        pickButton.setTranslationZ(0f);
+        bottomRow.addView(pickButton, new LinearLayout.LayoutParams(dp(140), dp(44)));
+
+        autoButton = new FrameLayout(this);
+        autoButton.setBackground(pillBg.getConstantState() != null
+                ? pillBg.getConstantState().newDrawable().mutate() : pillBg);
+        autoButton.setClickable(true);
+        autoButton.setFocusable(true);
+        autoButton.setHapticFeedbackEnabled(true);
+        autoButton.setStateListAnimator(null);
+        autoButton.setElevation(0f);
+        autoButton.setTranslationZ(0f);
+        autoLabel = new TextView(this);
+        autoLabel.setText("自動拍照");
+        autoLabel.setTextSize(14);
+        autoLabel.setTextColor(0xFF222222);
+        autoLabel.setGravity(Gravity.CENTER);
+        autoButton.addView(autoLabel, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        autoProgress = new ProgressBar(this, null, android.R.attr.progressBarStyle);
+        autoProgress.setIndeterminate(true);
+        FrameLayout.LayoutParams progLp = new FrameLayout.LayoutParams(dp(32), dp(32),
+                Gravity.CENTER);
+        autoButton.addView(autoProgress, progLp);
+        autoProgress.setVisibility(View.GONE);
+        autoPause = new PauseIconView(this, 0xFF009688);
+        FrameLayout.LayoutParams pauseLp = new FrameLayout.LayoutParams(dp(18), dp(18),
+                Gravity.CENTER);
+        autoButton.addView(autoPause, pauseLp);
+        autoPause.setVisibility(View.GONE);
+        LinearLayout.LayoutParams autoLp = new LinearLayout.LayoutParams(dp(140), dp(44));
+        autoLp.leftMargin = dp(12);
+        bottomRow.addView(autoButton, autoLp);
+        bottomWrap.addView(bottomRow);
+
+        FrameLayout imageContainer = new FrameLayout(this);
+        imageContainer.addView(previewPager, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         root.addView(topBar);
         root.addView(status);
-        root.addView(imageView, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                0,
-                1f));
+        root.addView(imageContainer, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        root.addView(bottomWrap);
         setContentView(root);
-
-        // 直向／橫向都避開狀態列與導覽列，圖片自動填滿剩餘空間
-        UiUtil.applySystemBarPadding(root, 32);
+        UiUtil.applySystemBarPadding(root, 24);
 
         boolean ok = nativeInit(getAssets());
         status.setText(ok ? "模型已載入" : "模型載入失敗");
+        hintText.setText(ok ? "預覽區可雙指縮放，左右滑動可切換歷史結果" : "模型載入失敗");
 
+        // 選擇圖片：使用 Samsung 相簿（MediaStore）
         pickButton.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                // 直接用 Samsung 相簿選圖（回傳本機 MediaStore Uri，避免出現相簿/媒體瀏覽器選擇框）
-                Intent pick = new Intent(Intent.ACTION_PICK,
-                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI);
-                pick.setType("image/*");
-                pick.setPackage("com.sec.android.gallery3d");
-                if (pick.resolveActivity(getPackageManager()) == null) {
-                    // 非 Samsung 手機或沒有 Samsung 相簿：退回一般 ACTION_PICK
-                    pick.setPackage(null);
-                }
-                if (pick.resolveActivity(getPackageManager()) != null) {
-                    startActivityForResult(pick, 1);
+                lightHaptic(v);
+                if (capturing) return;
+                openImagePicker();
+            }
+        });
+
+        // 自動拍照按鈕：按一下開始，再按一下結束
+        autoButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                lightHaptic(v);
+                if (capturing) {
+                    stopAutoCapture();
                 } else {
-                    Intent fallback = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                    fallback.addCategory(Intent.CATEGORY_OPENABLE);
-                    fallback.setType("image/*");
-                    startActivityForResult(fallback, 1);
+                    startAutoCaptureWithPermission();
                 }
             }
         });
+
+        reloadHistory(true);
+    }
+
+    // 開啟圖片選擇器：優先用 Samsung 相簿（MediaStore），沒有才退回文件選擇器
+    private void openImagePicker() {
+        Intent pick = new Intent(Intent.ACTION_PICK,
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI);
+        pick.setType("image/*");
+        pick.setPackage("com.sec.android.gallery3d");
+        if (pick.resolveActivity(getPackageManager()) == null) {
+            pick.setPackage(null);
+        }
+        if (pick.resolveActivity(getPackageManager()) != null) {
+            startActivityForResult(pick, 1);
+        } else {
+            Intent fallback = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            fallback.addCategory(Intent.CATEGORY_OPENABLE);
+            fallback.setType("image/*");
+            startActivityForResult(fallback, 1);
+        }
     }
 
     private int dp(int value) {
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
+    // 按鈕輕震動回饋（使用較輕的 CLOCK_TICK）
+    private void lightHaptic(View v) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
+        }
+    }
+
+    // 右上角圖示＋文字按鈕
     private View makeIconButton(String label, int iconRes, View.OnClickListener listener) {
         LinearLayout column = new LinearLayout(this);
         column.setOrientation(LinearLayout.VERTICAL);
@@ -182,24 +340,54 @@ public class MainActivity extends Activity {
     @Override
     public void onConfigurationChanged(android.content.res.Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        // 旋轉後圖片重新完整顯示在可用空間內
-        imageView.post(new Runnable() {
-            @Override
-            public void run() {
-                imageView.resetToFit();
-            }
-        });
     }
 
+    @Override
+    protected void onStop() {
+        super.onStop();
+        // 離開前景時停止自動拍照並釋放相機
+        if (capturing) {
+            stopAutoCapture();
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (captureManager != null) {
+            captureManager.stop();
+            captureManager = null;
+        }
+        mainHandler.removeCallbacksAndMessages(null);
+    }
+
+    // 手動選圖後的辨識流程
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode != 1 || resultCode != RESULT_OK || data == null || data.getData() == null) {
             return;
         }
-
         Uri uri = data.getData();
         try {
+            // 自動辨識關閉：不進推論流程，直接把選擇的原圖（縮成預覽尺寸）加入預覽區
+            if (!ResultStore.isAutoRecognize(this)) {
+                ExifData exif = readExifData(uri);
+                Bitmap original = decodeSampled(uri, 1600);
+                original = applyOrientation(original, exif.orientation);
+                if (original == null) {
+                    status.setText("無法解碼圖片");
+                    return;
+                }
+                try {
+                    ResultStore.savePrevOriginal(this, original);
+                } catch (Exception saveError) {
+                    status.setText("儲存原圖失敗：" + saveError.getMessage());
+                    return;
+                }
+                reloadHistory(true);
+                return;
+            }
             long t0 = SystemClock.elapsedRealtime();
             ExifData exif = readExifData(uri);
             long tExif = SystemClock.elapsedRealtime();
@@ -230,9 +418,19 @@ public class MainActivity extends Activity {
                     + "ms p=" + objectProb);
 
             if (objectProb >= 0f && objectProb < GATE_OCEAN_THRESHOLD) {
-                status.setText("耗時:篩選共" + (t1 - t0) + "ms(解碼" + (tGateDecode - t0)
-                        + "+分類" + (t1 - tGateDecode) + "),全部" + (t1 - t0) + "ms,0個物件");
-                imageView.setImageBitmap(gateBitmap);
+                String timing = "耗時:篩選共" + (t1 - t0) + "ms(解碼" + (tGateDecode - t0)
+                        + "+分類" + (t1 - tGateDecode) + "),全部" + (t1 - t0) + "ms,0個物件";
+                status.setText(timing);
+                // 純海沒通過篩選也把圖片加入預覽區（不畫框，保留篩選耗時）
+                try {
+                    Bitmap preview = decodeSampled(uri, 1600);
+                    preview = applyOrientation(preview, exif.orientation);
+                    if (preview != null) {
+                        ResultStore.savePrevOriginal(this, preview, timing);
+                        reloadHistory(true);
+                    }
+                } catch (Exception ignoredPreview) {
+                }
                 return;
             }
 
@@ -248,21 +446,267 @@ public class MainActivity extends Activity {
             Log.i("OceanSeg", "full decode=" + (t2 - t1) + "ms infer=" + (t3 - t2)
                     + "ms draw=" + (t4 - t3) + "ms total=" + (t4 - t0)
                     + "ms objects=" + count);
-            status.setText("耗時:篩選共" + (t1 - t0) + "ms(解碼" + (tGateDecode - t0)
+            String timing = "耗時:篩選共" + (t1 - t0) + "ms(解碼" + (tGateDecode - t0)
                     + "+分類" + (t1 - tGateDecode) + "),推論共" + (t3 - t1)
                     + "ms(解碼" + (t2 - t1) + "ms+推論" + (t3 - t2) + "ms),畫框"
-                    + (t4 - t3) + "ms,全部" + (t4 - t0) + "ms," + count + "個物件");
-            imageView.setImageBitmap(overlay);
-            if (count > 0 && ResultStore.isAutoSave(this)) {
-                try {
-                    ResultStore.saveResult(this, overlay, json);
-                    status.append("，已儲存");
-                } catch (Exception saveError) {
-                    status.append("，儲存失敗");
-                }
-            }
+                    + (t4 - t3) + "ms,全部" + (t4 - t0) + "ms," + count + "個物件";
+            status.setText(timing);
+            saveAndShowResult(overlay, json, count, timing);
         } catch (Exception e) {
             status.setText("錯誤：" + e.getMessage());
+        }
+    }
+
+    // 把辨識結果存進 prev_image（歷史滑動區）並寫入耗時訊息，有開自動儲存再存 seg_image
+    private void saveAndShowResult(Bitmap overlay, String json, int count, String timing) {
+        File prevFile = null;
+        try {
+            prevFile = ResultStore.savePrevResult(this, overlay, json);
+        } catch (Exception ignored) {
+        }
+        String display = timing;
+        if (count > 0 && ResultStore.isAutoSave(this)) {
+            try {
+                ResultStore.saveResult(this, overlay, json);
+                display = timing + "，已儲存";
+            } catch (Exception saveError) {
+                display = timing + "，儲存失敗";
+            }
+        }
+        status.setText(display);
+        if (prevFile != null) {
+            ResultStore.saveTiming(prevFile, display);
+        }
+        reloadHistory(true);
+    }
+
+    // 在主預覽區最前面顯示一張暫時的 Bitmap 與對應耗時（例如純海篩選結果）
+    private void showBitmapOnMain(Bitmap bitmap, String timing) {
+        tempTiming = timing;
+        previewAdapter.setTempBitmap(bitmap);
+        previewAdapter.notifyDataSetChanged();
+        previewPager.setCurrentItem(0, false);
+        updateTimingForPosition(0);
+    }
+
+    // 依目前頁面位置更新上方耗時文字（滑動時同步對應）
+    private void updateTimingForPosition(int position) {
+        if (status == null) return;
+        int offset = previewAdapter.getTempOffset();
+        if (offset == 1 && position == 0) {
+            status.setText(tempTiming != null ? tempTiming : "無耗時資訊");
+            return;
+        }
+        int fileIndex = position - offset;
+        if (fileIndex >= 0 && fileIndex < history.size()) {
+            String timing = ResultStore.readTiming(history.get(fileIndex));
+            status.setText(timing != null ? timing : "無耗時資訊");
+        }
+    }
+
+    // 自動拍照權限與啟動流程
+    private void startAutoCaptureWithPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+                && checkSelfPermission(Manifest.permission.CAMERA)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_CAMERA);
+            return;
+        }
+        beginAutoCapture();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions,
+                                           int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_CAMERA) {
+            if (grantResults.length > 0
+                    && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                beginAutoCapture();
+            } else {
+                hintText.setText("需要相機權限才能自動拍照");
+            }
+        }
+    }
+
+    private void beginAutoCapture() {
+        if (capturing) return;
+        capturing = true;
+        topBar.setAlpha(0.3f);
+        topBar.setEnabled(false);
+        for (int i = 0; i < topBar.getChildCount(); i++) {
+            topBar.getChildAt(i).setEnabled(false);
+        }
+        pickButton.setEnabled(false);
+        pickButton.setAlpha(0.3f);
+        autoLabel.setVisibility(View.GONE);
+        autoPause.setVisibility(View.VISIBLE);
+        autoProgress.setVisibility(View.VISIBLE);
+        hintText.setText("自動拍照中...（再按一下結束）");
+
+        captureManager = new AutoCaptureManager(this, new AutoCaptureManager.Callback() {
+            @Override
+            public void onPhoto(byte[] jpeg) {
+                processCapturedJpeg(jpeg);
+            }
+
+            @Override
+            public void onError(String message) {
+                stopAutoCapture();
+                hintText.setText("自動拍照錯誤：" + message);
+            }
+        });
+        captureManager.start();
+    }
+
+    // 停止自動拍照並恢復按鈕狀態
+    private void stopAutoCapture() {
+        mainHandler.removeCallbacksAndMessages(null);
+        if (captureManager != null) {
+            captureManager.stop();
+            captureManager = null;
+        }
+        if (!capturing) return;
+        capturing = false;
+        topBar.setAlpha(1f);
+        topBar.setEnabled(true);
+        for (int i = 0; i < topBar.getChildCount(); i++) {
+            topBar.getChildAt(i).setEnabled(true);
+        }
+        pickButton.setEnabled(true);
+        pickButton.setAlpha(1f);
+        autoLabel.setVisibility(View.VISIBLE);
+        autoPause.setVisibility(View.GONE);
+        autoProgress.setVisibility(View.GONE);
+        hintText.setText("已停止自動拍照");
+    }
+
+    // 相機拍到的 JPEG bytes：走篩選→完整推論→畫框→存入 prev_image
+    private void processCapturedJpeg(byte[] jpeg) {
+        if (!capturing) return;
+        try {
+            long t0 = SystemClock.elapsedRealtime();
+            int orientation = ExifInterface.ORIENTATION_NORMAL;
+            try (ByteArrayInputStream bais = new ByteArrayInputStream(jpeg)) {
+                ExifInterface exif = new ExifInterface(bais);
+                orientation = exif.getAttributeInt(
+                        ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL);
+            } catch (Exception ignored) {
+            }
+            // 自動辨識關閉：不推論，直接把自動拍照原圖（縮成預覽尺寸）加入預覽區
+            if (!ResultStore.isAutoRecognize(this)) {
+                Bitmap original = decodeJpegBytes(jpeg, 1600);
+                original = applyOrientation(original, orientation);
+                if (original == null) return;
+                try {
+                    ResultStore.savePrevOriginal(this, original);
+                } catch (Exception ignored) {
+                }
+                hintText.setText("自動拍照中...（再按一下結束）");
+                reloadHistory(true);
+                return;
+            }
+            long tExif = SystemClock.elapsedRealtime();
+            Bitmap gateBitmap = decodeJpegBytes(jpeg, 224);
+            gateBitmap = applyOrientation(gateBitmap, orientation);
+            if (gateBitmap == null) return;
+            long tGateDecode = SystemClock.elapsedRealtime();
+            float objectProb = nativeGate(gateBitmap);
+            long t1 = SystemClock.elapsedRealtime();
+            if (objectProb >= 0f && objectProb < GATE_OCEAN_THRESHOLD) {
+                String timing = "耗時:篩選共" + (t1 - t0) + "ms(解碼" + (tGateDecode - t0)
+                        + "+分類" + (t1 - tGateDecode) + "),全部" + (t1 - t0) + "ms,0個物件";
+                status.setText(timing);
+                hintText.setText("自動拍照中...（再按一下結束）");
+                // 純海沒通過篩選也把圖片加入預覽區（不畫框，保留篩選耗時）
+                try {
+                    Bitmap preview = decodeJpegBytes(jpeg, 1600);
+                    preview = applyOrientation(preview, orientation);
+                    if (preview != null) {
+                        ResultStore.savePrevOriginal(this, preview, timing);
+                        reloadHistory(true);
+                    }
+                } catch (Exception ignoredPreview) {
+                }
+                return;
+            }
+            Bitmap fullBitmap = decodeJpegBytes(jpeg, 1280);
+            fullBitmap = applyOrientation(fullBitmap, orientation);
+            long t2 = SystemClock.elapsedRealtime();
+            String json = nativeDetect(fullBitmap);
+            long t3 = SystemClock.elapsedRealtime();
+            Bitmap overlay = drawOverlay(fullBitmap, json);
+            int count = countObjects(json);
+            long t4 = SystemClock.elapsedRealtime();
+            String timing = "耗時:篩選共" + (t1 - t0) + "ms(解碼" + (tGateDecode - t0)
+                    + "+分類" + (t1 - tGateDecode) + "),推論共" + (t3 - t1)
+                    + "ms(解碼" + (t2 - t1) + "ms+推論" + (t3 - t2) + "ms),畫框"
+                    + (t4 - t3) + "ms,全部" + (t4 - t0) + "ms," + count + "個物件";
+            status.setText(timing);
+            hintText.setText("自動拍照中...（再按一下結束）");
+            saveAndShowResult(overlay, json, count, timing);
+        } catch (Exception e) {
+            hintText.setText("自動拍照辨識錯誤：" + e.getMessage());
+        }
+    }
+
+    // 由記憶體 JPEG bytes 解出指定長邊大小的 Bitmap
+    private Bitmap decodeJpegBytes(byte[] data, int targetLongSide) {
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(data, 0, data.length, bounds);
+        int longSide = Math.max(bounds.outWidth, bounds.outHeight);
+        int sample = Math.max(1, longSide / targetLongSide);
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inSampleSize = sample;
+        opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+        return BitmapFactory.decodeByteArray(data, 0, data.length, opts);
+    }
+
+    // 重新載入 prev_image 歷史清單；showNewest = true 顯示最新一張
+    private void reloadHistory(boolean showNewest) {
+        history.clear();
+        history.addAll(ResultStore.listPrevImages(this));
+        List<String> paths = new ArrayList<>();
+        for (File f : history) paths.add(f.getAbsolutePath());
+        previewAdapter.setPaths(paths);
+        previewAdapter.setTempBitmap(null);
+        tempTiming = null;
+        previewAdapter.notifyDataSetChanged();
+        if (history.isEmpty()) return;
+        if (showNewest) {
+            previewPager.setCurrentItem(0, false);
+        }
+        int pos = previewPager.getCurrentItem();
+        if (pos < 0 || pos >= history.size()) pos = 0;
+        updateTimingForPosition(pos);
+    }
+
+    // 自動拍照狀態圖示：兩條細直杠（顏色與預設進度圈一致）
+    private static class PauseIconView extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        PauseIconView(Context context, int color) {
+            super(context);
+            paint.setColor(color);
+            paint.setStyle(Paint.Style.FILL);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            float w = getWidth();
+            float h = getHeight();
+            float barW = Math.max(2f, w * 0.14f);
+            float barH = h * 0.6f;
+            float gap = w * 0.22f;
+            float left = (w - (barW * 2f + gap)) / 2f;
+            float top = (h - barH) / 2f;
+            float radius = barW / 2f;
+            canvas.drawRoundRect(new RectF(left, top, left + barW, top + barH),
+                    radius, radius, paint);
+            float secondLeft = left + barW + gap;
+            canvas.drawRoundRect(new RectF(secondLeft, top, secondLeft + barW, top + barH),
+                    radius, radius, paint);
         }
     }
 

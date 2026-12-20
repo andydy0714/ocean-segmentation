@@ -1,7 +1,11 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- 自動拍照需要相機權限 -->
+    <uses-permission android:name="android.permission.CAMERA" />
+
     <application
+        android:name=".OceanApp"
         android:allowBackup="true"
         android:label="OceanSeg"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
@@ -31,6 +35,18 @@
 
         <activity
             android:name=".ViewerActivity"
+            android:exported="false"
+            android:screenOrientation="fullSensor"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
+
+        <activity
+            android:name=".AutoCaptureSettingsActivity"
+            android:exported="false"
+            android:screenOrientation="fullSensor"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
+
+        <activity
+            android:name=".AutoRecognizeSettingsActivity"
             android:exported="false"
             android:screenOrientation="fullSensor"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />

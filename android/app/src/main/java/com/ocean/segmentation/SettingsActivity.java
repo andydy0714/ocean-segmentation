@@ -1,16 +1,15 @@
 package com.ocean.segmentation;
 
 import android.app.Activity;
+import android.content.Intent;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.Button;
 import android.widget.LinearLayout;
-import android.widget.Switch;
 import android.widget.TextView;
 
-/** 設定頁面：目前只有自動儲存開關。 */
+/** 設定頁面：進入「自動辨識設定」與「自動拍照設定」子頁面。 */
 public class SettingsActivity extends Activity {
 
     @Override
@@ -25,16 +24,8 @@ public class SettingsActivity extends Activity {
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
 
-        Button back = new Button(this);
-        back.setText("返回");
-        back.setTextSize(13);
-        back.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                finish();
-            }
-        });
-        topBar.addView(back);
+        // 返回箭頭與頁面標題緊鄰
+        topBar.addView(UiUtil.makeBackArrow(this));
 
         TextView title = new TextView(this);
         title.setText("設定");
@@ -42,7 +33,7 @@ public class SettingsActivity extends Activity {
         title.setTextColor(0xFF222222);
         LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        titleLp.leftMargin = 24;
+        titleLp.leftMargin = 8;
         topBar.addView(title, titleLp);
         root.addView(topBar);
 
@@ -51,38 +42,53 @@ public class SettingsActivity extends Activity {
         root.addView(divider, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 2));
 
+        // 自動辨識設定（上）
+        root.addView(makeSettingRow("自動辨識設定", AutoRecognizeSettingsActivity.class));
+
+        View divider2 = new View(this);
+        divider2.setBackgroundColor(0xFFE0E0E0);
+        root.addView(divider2, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 2));
+
+        // 自動拍照設定（下）
+        root.addView(makeSettingRow("自動拍照設定", AutoCaptureSettingsActivity.class));
+
+        View divider3 = new View(this);
+        divider3.setBackgroundColor(0xFFE0E0E0);
+        root.addView(divider3, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 2));
+
+        setContentView(root);
+        UiUtil.applySystemBarPadding(root, 32);
+    }
+
+    // 建立與原本欄位一致的橫向設定列（左文字、右箭頭）
+    private View makeSettingRow(String labelText, final Class<?> targetActivity) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(0, 40, 0, 40);
+        row.setBackgroundColor(0xFFFFFFFF);
 
         TextView label = new TextView(this);
-        label.setText("自動儲存");
+        label.setText(labelText);
         label.setTextSize(17);
         label.setTextColor(0xFF222222);
         row.addView(label, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        final Switch toggle = new Switch(this);
-        toggle.setChecked(ResultStore.isAutoSave(this));
-        toggle.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+        TextView arrow = new TextView(this);
+        arrow.setText("›");
+        arrow.setTextSize(24);
+        arrow.setTextColor(0xFF999999);
+        row.addView(arrow);
+
+        row.setOnClickListener(new View.OnClickListener() {
             @Override
-            public void onCheckedChanged(android.widget.CompoundButton buttonView, boolean isChecked) {
-                ResultStore.setAutoSave(SettingsActivity.this, isChecked);
+            public void onClick(View v) {
+                startActivity(new Intent(SettingsActivity.this, targetActivity));
             }
         });
-        row.addView(toggle);
-        root.addView(row);
-
-        TextView hint = new TextView(this);
-        hint.setText("開啟後，每次辨識出物件的結果圖片與對應 JSON 會自動儲存到 App 的 seg_picture 資料夾（可在右上角「辨識結果」查看）。"
-                + "這個資料夾不會出現在手機系統相簿。");
-        hint.setTextSize(13);
-        hint.setTextColor(0xFF666666);
-        hint.setLineSpacing(0f, 1.2f);
-        root.addView(hint);
-
-        setContentView(root);
-        UiUtil.applySystemBarPadding(root, 32);
+        return row;
     }
 }
