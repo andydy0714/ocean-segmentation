@@ -21,6 +21,7 @@ class FlightController:
         self.armed = False
         self.altitude = 0.0
         self.airborne = False
+        self.has_flown = False
         self.auto_started = False
         self.takeoff_at = 0.0
         self.landing_at = 0.0
@@ -48,21 +49,25 @@ class FlightController:
             self.last_telemetry_at = now
             self.armed = armed
             self.altitude = altitude
-            airborne_now = armed and altitude >= TAKEOFF_ALT_M
-            if not self.airborne and airborne_now:
+            if altitude >= TAKEOFF_ALT_M:
+                self.has_flown = True
+            # 測試/實飛統一：解鎖電機 (armed=true) 就視為飛行任務開始（不強制高度 >=1m），
+            # 這樣地面只解鎖電機也能測試自動拍照；真正飛過後降到 <=0.5m 也會停止。
+            if not self.airborne and armed:
                 self.airborne = True
                 self.takeoff_at = now
                 self.auto_started = False
                 self.landing_at = 0.0
                 delay_ms = settings.get_takeoff_delay_ms(self.context)
-                self._log("FC takeoff detected armed=%s alt=%s autoStartDelayMs=%d"
+                self._log("FC armed/takeoff detected armed=%s alt=%s autoStartDelayMs=%d"
                           % (armed, altitude, delay_ms))
             if self.airborne:
-                landed_cond = (not armed) or altitude <= LANDING_ALT_M
+                landed_cond = (not armed) or (self.has_flown and altitude <= LANDING_ALT_M)
                 if landed_cond:
                     if self.landing_at == 0.0:
                         self.landing_at = now
-                        self._log("FC landing detected armed=%s alt=%s" % (armed, altitude))
+                        self._log("FC landing/disarm detected armed=%s alt=%s"
+                                  % (armed, altitude))
                 else:
                     self.landing_at = 0.0
 
@@ -85,16 +90,18 @@ class FlightController:
         reason = None
         with self.lock:
             if self.airborne:
-                landed_cond = (not self.armed) or self.altitude <= LANDING_ALT_M
+                landed_cond = (not self.armed) or (self.has_flown
+                                                   and self.altitude <= LANDING_ALT_M)
                 if landed_cond:
                     if self.landing_at == 0.0:
                         self.landing_at = now
                     if now - self.landing_at >= LANDING_CONFIRM_SEC:
                         self.airborne = False
+                        self.has_flown = False
                         self.auto_started = False
                         self.takeoff_at = 0.0
                         self.landing_at = 0.0
-                        self._log("FC landed -> stop capture")
+                        self._log("FC landed/disarmed -> stop capture")
                         if self.running:
                             action = "stop"
                             reason = "FC landed"
