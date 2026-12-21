@@ -9,6 +9,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.PixelFormat;
 import android.graphics.drawable.Icon;
 import android.os.Build;
 import android.os.Handler;
@@ -16,6 +17,9 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.provider.Settings;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 
@@ -81,6 +85,9 @@ public class CaptureAccessibilityService extends AccessibilityService {
     private volatile boolean cameraForeground = false;
     private int wrongFormatCount = 0;
     private PowerManager.WakeLock screenWakeLock;
+    private View overlayView;
+    private WindowManager overlayWindowManager;
+    private boolean overlayMissingLogged = false;
     // Python MAVLink / 飛控 controller 回呼 Java 外殼
     private final MavlinkEvents mavlinkEvents = new MavlinkEvents() {
         @Override
@@ -112,9 +119,57 @@ public class CaptureAccessibilityService extends AccessibilityService {
         @Override
         public void run() {
             publishMavlinkStatus();
+            ensureOverlayIfPermitted();
             statusHandler.postDelayed(this, 500L);
         }
     };
+
+    // 建立 1x1 透明、不可觸控的懸浮視窗；有可見 window 可取得 Android BALS 背景啟動豁免
+    private void ensureOverlayIfPermitted() {
+        if (overlayView != null) return;
+        try {
+            if (!Settings.canDrawOverlays(this)) {
+                if (!overlayMissingLogged) {
+                    overlayMissingLogged = true;
+                    SessionLog.log(this,
+                            "overlay permission missing (SYSTEM_ALERT_WINDOW)");
+                }
+                return;
+            }
+            if (overlayWindowManager == null) {
+                overlayWindowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
+            }
+            if (overlayWindowManager == null) return;
+            View view = new View(this);
+            view.setBackgroundColor(0x00000000);
+            int type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                    : WindowManager.LayoutParams.TYPE_PHONE;
+            WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                    1, 1, type,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                            | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    PixelFormat.TRANSLUCENT);
+            lp.gravity = Gravity.TOP | Gravity.START;
+            overlayWindowManager.addView(view, lp);
+            overlayView = view;
+            SessionLog.log(this, "transparent overlay added for BALS exemption");
+        } catch (Exception e) {
+            SessionLog.log(this, "add overlay failed: " + e);
+        }
+    }
+
+    private void removeOverlay() {
+        try {
+            if (overlayWindowManager != null && overlayView != null) {
+                overlayWindowManager.removeView(overlayView);
+                SessionLog.log(this, "transparent overlay removed");
+            }
+        } catch (Exception ignored) {
+        }
+        overlayView = null;
+    }
 
     @Override
     public void onCreate() {
@@ -123,6 +178,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
         createNotificationChannel();
         // 真正 MAVLink server 與飛控狀態判定在 Python ocean_app.mavlink_bridge
         PyBridge.startMavlink(this, mavlinkEvents);
+        ensureOverlayIfPermitted();
         statusHandler.postDelayed(statusPublisher, 0L);
     }
 
@@ -871,6 +927,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
         PyBridge.setCaptureRunning(false);
         PyBridge.stopMavlink();
         releaseScreenWakeLock();
+        removeOverlay();
         connected = false;
         super.onDestroy();
     }
