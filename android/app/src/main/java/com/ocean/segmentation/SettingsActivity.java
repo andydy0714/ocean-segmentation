@@ -50,12 +50,20 @@ public class SettingsActivity extends Activity {
         root.addView(divider2, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 2));
 
-        // 自動拍照設定（下）
+        // 自動拍照設定
         root.addView(makeSettingRow("自動拍照設定", AutoCaptureSettingsActivity.class));
 
         View divider3 = new View(this);
         divider3.setBackgroundColor(0xFFE0E0E0);
         root.addView(divider3, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 2));
+
+        // 相機拍照設定（原廠相機 50MP 專業模式按快門間隔）
+        root.addView(makeSettingRow("相機拍照設定", StockCameraSettingsActivity.class));
+
+        View divider4 = new View(this);
+        divider4.setBackgroundColor(0xFFE0E0E0);
+        root.addView(divider4, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 2));
 
         setContentView(root);

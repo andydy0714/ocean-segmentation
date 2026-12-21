@@ -1,7 +1,9 @@
 package com.ocean.segmentation;
 
 import android.Manifest;
+import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -23,6 +25,7 @@ import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import android.provider.MediaStore;
+import android.provider.Settings;
 import android.system.Os;
 import android.system.OsConstants;
 import android.util.Log;
@@ -30,6 +33,7 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.accessibility.AccessibilityManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -75,10 +79,14 @@ public class MainActivity extends Activity {
     private LinearLayout topBar;
     private Button pickButton;
     private FrameLayout autoButton;
+    private Button stockCaptureButton;
     private TextView autoLabel;
     private View autoPause;
     private ProgressBar autoProgress;
     private TextView hintText;
+    private AlertDialog stockPermissionDialog;
+    private TextView stockAccStatusView;
+    private TextView stockFilesStatusView;
 
     // 主頁歷史圖片（prev_image），新的在最左邊
     private final List<File> history = new ArrayList<>();
@@ -206,7 +214,7 @@ public class MainActivity extends Activity {
         pickButton.setStateListAnimator(null);
         pickButton.setElevation(0f);
         pickButton.setTranslationZ(0f);
-        bottomRow.addView(pickButton, new LinearLayout.LayoutParams(dp(140), dp(44)));
+        bottomRow.addView(pickButton, new LinearLayout.LayoutParams(dp(112), dp(44)));
 
         autoButton = new FrameLayout(this);
         autoButton.setBackground(pillBg.getConstantState() != null
@@ -235,9 +243,30 @@ public class MainActivity extends Activity {
                 Gravity.CENTER);
         autoButton.addView(autoPause, pauseLp);
         autoPause.setVisibility(View.GONE);
-        LinearLayout.LayoutParams autoLp = new LinearLayout.LayoutParams(dp(140), dp(44));
-        autoLp.leftMargin = dp(12);
+        LinearLayout.LayoutParams autoLp = new LinearLayout.LayoutParams(dp(112), dp(44));
+        autoLp.leftMargin = dp(6);
         bottomRow.addView(autoButton, autoLp);
+
+        // 相機拍照按鈕（右邊）：操作 Samsung 原廠相機 50MP「更多」→「專業」後定時按快門
+        stockCaptureButton = new Button(this);
+        stockCaptureButton.setText("相機拍照");
+        stockCaptureButton.setTextSize(14);
+        stockCaptureButton.setTextColor(0xFF222222);
+        stockCaptureButton.setAllCaps(false);
+        stockCaptureButton.setBackground(pillBg.getConstantState() != null
+                ? pillBg.getConstantState().newDrawable().mutate() : pillBg);
+        stockCaptureButton.setPadding(dp(8), 0, dp(8), 0);
+        stockCaptureButton.setMinWidth(0);
+        stockCaptureButton.setMinimumWidth(0);
+        stockCaptureButton.setMinHeight(0);
+        stockCaptureButton.setMinimumHeight(0);
+        stockCaptureButton.setHapticFeedbackEnabled(true);
+        stockCaptureButton.setStateListAnimator(null);
+        stockCaptureButton.setElevation(0f);
+        stockCaptureButton.setTranslationZ(0f);
+        LinearLayout.LayoutParams stockLp = new LinearLayout.LayoutParams(dp(112), dp(44));
+        stockLp.leftMargin = dp(6);
+        bottomRow.addView(stockCaptureButton, stockLp);
         bottomWrap.addView(bottomRow);
 
         FrameLayout imageContainer = new FrameLayout(this);
@@ -261,6 +290,7 @@ public class MainActivity extends Activity {
             @Override
             public void onClick(View v) {
                 lightHaptic(v);
+                if (CaptureConfig.isRunning(MainActivity.this)) stopStockCapture();
                 if (capturing) return;
                 openImagePicker();
             }
@@ -271,11 +301,29 @@ public class MainActivity extends Activity {
             @Override
             public void onClick(View v) {
                 lightHaptic(v);
+                if (CaptureConfig.isRunning(MainActivity.this)) stopStockCapture();
                 if (capturing) {
                     stopAutoCapture();
                 } else {
                     startAutoCaptureWithPermission();
                 }
+            }
+        });
+
+        // 相機拍照按鈕：權限不足先顯示權限頁；權限齊全按一下開始、再按一下停止
+        stockCaptureButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                lightHaptic(v);
+                if (CaptureConfig.isRunning(MainActivity.this)) {
+                    stopStockCapture();
+                    return;
+                }
+                if (!hasStockCapturePermissions()) {
+                    showStockPermissionDialog();
+                    return;
+                }
+                startStockCapture();
             }
         });
 
@@ -340,6 +388,174 @@ public class MainActivity extends Activity {
     @Override
     public void onConfigurationChanged(android.content.res.Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        updateStockCaptureButton();
+        updateStockPermissionDialog();
+    }
+
+    // ---------- 相機拍照（原廠相機 50MP 專業模式自動化） ----------
+
+    private boolean isStockAccessibilityEnabled() {
+        try {
+            AccessibilityManager am = (AccessibilityManager)
+                    getSystemService(Context.ACCESSIBILITY_SERVICE);
+            if (am == null) return false;
+            List<AccessibilityServiceInfo> list = am.getEnabledAccessibilityServiceList(
+                    AccessibilityServiceInfo.FEEDBACK_ALL_MASK);
+            if (list == null) return false;
+            String pkg = getPackageName();
+            for (AccessibilityServiceInfo info : list) {
+                if (info.getResolveInfo() != null && info.getResolveInfo().serviceInfo != null) {
+                    if (pkg.equals(info.getResolveInfo().serviceInfo.packageName)
+                            && info.getResolveInfo().serviceInfo.name.endsWith(
+                            ".CaptureAccessibilityService")) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
+    private boolean hasStockCapturePermissions() {
+        return isStockAccessibilityEnabled() && StorageManager.hasAllFilesPermission(this);
+    }
+
+    private void updateStockCaptureButton() {
+        if (stockCaptureButton == null) return;
+        boolean running = CaptureConfig.isRunning(this);
+        stockCaptureButton.setText(running ? "停止相機拍照" : "相機拍照");
+    }
+
+    private void showStockPermissionDialog() {
+        if (stockPermissionDialog != null && stockPermissionDialog.isShowing()) {
+            updateStockPermissionDialog();
+            return;
+        }
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(20);
+        box.setPadding(pad, pad, pad, pad);
+
+        stockAccStatusView = new TextView(this);
+        stockAccStatusView.setTextSize(15);
+        stockAccStatusView.setTextColor(0xFF222222);
+        box.addView(stockAccStatusView);
+
+        Button accBtn = new Button(this);
+        accBtn.setText("開啟無障礙服務設定");
+        accBtn.setAllCaps(false);
+        accBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+            }
+        });
+        box.addView(accBtn);
+
+        stockFilesStatusView = new TextView(this);
+        stockFilesStatusView.setTextSize(15);
+        stockFilesStatusView.setTextColor(0xFF222222);
+        stockFilesStatusView.setPadding(0, dp(16), 0, 0);
+        box.addView(stockFilesStatusView);
+
+        Button filesBtn = new Button(this);
+        filesBtn.setText("開啟所有檔案存取權設定");
+        filesBtn.setAllCaps(false);
+        filesBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    try {
+                        startActivity(new Intent(
+                                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                Uri.parse("package:" + getPackageName())));
+                    } catch (Exception e) {
+                        startActivity(new Intent(
+                                Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+                    }
+                }
+            }
+        });
+        box.addView(filesBtn);
+
+        TextView tip = new TextView(this);
+        tip.setText("只需要以上兩項權限；都開啟後再按一次「相機拍照」。");
+        tip.setTextSize(13);
+        tip.setTextColor(0xFF666666);
+        tip.setPadding(0, dp(16), 0, 0);
+        box.addView(tip);
+
+        refreshStockPermissionStatus();
+        stockPermissionDialog = new AlertDialog.Builder(this)
+                .setTitle("相機拍照需要權限")
+                .setView(box)
+                .setPositiveButton("關閉", null)
+                .create();
+        stockPermissionDialog.show();
+    }
+
+    private void refreshStockPermissionStatus() {
+        if (stockAccStatusView == null || stockFilesStatusView == null) return;
+        boolean acc = isStockAccessibilityEnabled();
+        boolean files = StorageManager.hasAllFilesPermission(this);
+        stockAccStatusView.setText("無障礙服務：" + (acc ? "✅ 已開啟" : "❌ 未開啟"));
+        stockFilesStatusView.setText("所有檔案存取權：" + (files ? "✅ 已開啟" : "❌ 未開啟"));
+    }
+
+    private void updateStockPermissionDialog() {
+        if (stockPermissionDialog == null || !stockPermissionDialog.isShowing()) return;
+        refreshStockPermissionStatus();
+        if (hasStockCapturePermissions()) {
+            stockPermissionDialog.dismiss();
+            stockPermissionDialog = null;
+            hintText.setText("權限已完成，請按「相機拍照」開始");
+        }
+    }
+
+    private void startStockCapture() {
+        Intent svc = new Intent(this, CaptureAccessibilityService.class);
+        svc.setAction(CaptureAccessibilityService.ACTION_START);
+        startService(svc);
+        if (!launchSamsungCamera()) {
+            hintText.setText("無法開啟 Samsung 原廠相機");
+            stopStockCapture();
+            return;
+        }
+        hintText.setText("相機拍照中...（返回此頁再按一次可停止）");
+        updateStockCaptureButton();
+    }
+
+    private void stopStockCapture() {
+        Intent svc = new Intent(this, CaptureAccessibilityService.class);
+        svc.setAction(CaptureAccessibilityService.ACTION_STOP);
+        startService(svc);
+        hintText.setText("已停止相機拍照");
+        updateStockCaptureButton();
+    }
+
+    private boolean launchSamsungCamera() {
+        try {
+            Intent launch = getPackageManager().getLaunchIntentForPackage(CaptureConfig.CAMERA_PKG);
+            if (launch == null) {
+                launch = new Intent();
+                launch.setComponent(new android.content.ComponentName(
+                        CaptureConfig.CAMERA_PKG, CaptureConfig.CAMERA_CLASS));
+            }
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+                    | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            startActivity(launch);
+            return true;
+        } catch (Exception e) {
+            SessionLog.log(this, "launchSamsungCamera failed: " + e);
+            return false;
+        }
     }
 
     @Override
@@ -539,6 +755,8 @@ public class MainActivity extends Activity {
         }
         pickButton.setEnabled(false);
         pickButton.setAlpha(0.3f);
+        stockCaptureButton.setEnabled(false);
+        stockCaptureButton.setAlpha(0.3f);
         autoLabel.setVisibility(View.GONE);
         autoPause.setVisibility(View.VISIBLE);
         autoProgress.setVisibility(View.VISIBLE);
@@ -575,6 +793,8 @@ public class MainActivity extends Activity {
         }
         pickButton.setEnabled(true);
         pickButton.setAlpha(1f);
+        stockCaptureButton.setEnabled(true);
+        stockCaptureButton.setAlpha(1f);
         autoLabel.setVisibility(View.VISIBLE);
         autoPause.setVisibility(View.GONE);
         autoProgress.setVisibility(View.GONE);

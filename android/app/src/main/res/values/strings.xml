@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_desc">用於自動點擊 Samsung 原廠相機的「更多」→「專業」與快門，進行 50MP 定時拍照。</string>
+</resources>
