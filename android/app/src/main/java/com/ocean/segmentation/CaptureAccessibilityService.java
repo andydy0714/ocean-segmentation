@@ -59,7 +59,6 @@ public class CaptureAccessibilityService extends AccessibilityService {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final List<PendingCapture> pending = new ArrayList<>();
     private ExecutorService worker;
-    private StorageManager storage;
     private boolean connected = false;
     private volatile boolean running = false;
     private int generation = 0;
@@ -81,78 +80,50 @@ public class CaptureAccessibilityService extends AccessibilityService {
     // 供 MAVLink 狀態回報使用
     private volatile boolean cameraForeground = false;
     private int wrongFormatCount = 0;
-    // 飛控起降自動拍照狀態
-    private static final double TAKEOFF_ALT_M = 1.0;
-    private static final double LANDING_ALT_M = 0.5;
-    private static final long LANDING_CONFIRM_MS = 1000L;
-    private boolean fcArmed = false;
-    private double fcAltitude = 0.0;
-    private boolean fcAirborne = false;
-    private boolean fcAutoStarted = false;
-    private long fcTakeoffAt = 0;
-    private long fcLandingAt = 0;
-    private long lastFcTelemetryAt = 0;
-    private boolean captureFcLinkGuard = false;
-    // 電腦地面站透過 MAVLink（USB adb forward TCP 5760）控制開始/停止
-    private MavlinkTcpBridge mavlinkBridge;
     private PowerManager.WakeLock screenWakeLock;
+    // Python MAVLink / 飛控 controller 回呼 Java 外殼
+    private final MavlinkEvents mavlinkEvents = new MavlinkEvents() {
+        @Override
+        public void onCaptureStart(final String reason) {
+            mainHandler.post(new Runnable() {
+                @Override
+                public void run() {
+                    SessionLog.log(CaptureAccessibilityService.this,
+                            "MAVLink/FC start command: " + reason);
+                    startCaptureFromTrigger(reason);
+                }
+            });
+        }
+
+        @Override
+        public void onCaptureStop(final String reason) {
+            mainHandler.post(new Runnable() {
+                @Override
+                public void run() {
+                    SessionLog.log(CaptureAccessibilityService.this,
+                            "MAVLink/FC stop command: " + reason);
+                    stopCapture(reason);
+                }
+            });
+        }
+    };
+    private final Handler statusHandler = new Handler(Looper.getMainLooper());
+    private final Runnable statusPublisher = new Runnable() {
+        @Override
+        public void run() {
+            publishMavlinkStatus();
+            statusHandler.postDelayed(this, 500L);
+        }
+    };
 
     @Override
     public void onCreate() {
         super.onCreate();
         worker = Executors.newSingleThreadExecutor();
-        storage = new StorageManager(this);
         createNotificationChannel();
-        // 常駐 MAVLink TCP server，讓電腦 pymavlink 透過 adb forward 控制開始/停止
-        mavlinkBridge = new MavlinkTcpBridge(
-                new MavlinkTcpBridge.Listener() {
-                    @Override
-                    public void onStartCapture() {
-                        mainHandler.post(new Runnable() {
-                            @Override
-                            public void run() {
-                                onMavlinkStart();
-                            }
-                        });
-                    }
-
-                    @Override
-                    public void onStopCapture() {
-                        mainHandler.post(new Runnable() {
-                            @Override
-                            public void run() {
-                                onMavlinkStop();
-                            }
-                        });
-                    }
-
-                    @Override
-                    public void onFcTelemetry(final boolean armed, final double altitude) {
-                        mainHandler.post(new Runnable() {
-                            @Override
-                            public void run() {
-                                handleFcTelemetry(armed, altitude);
-                            }
-                        });
-                    }
-                },
-                new MavlinkTcpBridge.StatusProvider() {
-                    @Override
-                    public String getStatusText() {
-                        return buildMavlinkStatus();
-                    }
-                });
-        mavlinkBridge.start();
-    }
-
-    private void onMavlinkStart() {
-        SessionLog.log(this, "MAVLink START command");
-        startCaptureFromTrigger("MAVLink START");
-    }
-
-    private void onMavlinkStop() {
-        SessionLog.log(this, "MAVLink STOP command");
-        stopCapture("MAVLink STOP");
+        // 真正 MAVLink server 與飛控狀態判定在 Python ocean_app.mavlink_bridge
+        PyBridge.startMavlink(this, mavlinkEvents);
+        statusHandler.postDelayed(statusPublisher, 0L);
     }
 
     private void startCaptureFromTrigger(String reason) {
@@ -177,58 +148,11 @@ public class CaptureAccessibilityService extends AccessibilityService {
         }, 600L);
     }
 
-    // 接收飛控/模擬飛控的 armed + 高度，起飛後延遲自動開始、降落後停止
-    private void handleFcTelemetry(boolean armed, double altitude) {
-        long now = SystemClock.uptimeMillis();
-        lastFcTelemetryAt = now;
-        fcArmed = armed;
-        fcAltitude = altitude;
-        boolean airborneNow = armed && altitude >= TAKEOFF_ALT_M;
-        long autoStartDelayMs = CaptureConfig.getTakeoffAutoStartDelayMs(this);
-        if (!fcAirborne && airborneNow) {
-            fcAirborne = true;
-            fcTakeoffAt = now;
-            fcAutoStarted = false;
-            fcLandingAt = 0;
-            SessionLog.log(this, "FC takeoff detected armed=" + armed + " alt=" + altitude
-                    + " autoStartDelayMs=" + autoStartDelayMs);
-        }
-        if (!fcAirborne) return;
-        boolean landedCondition = !armed || altitude <= LANDING_ALT_M;
-        if (landedCondition) {
-            if (fcLandingAt == 0) {
-                fcLandingAt = now;
-                SessionLog.log(this, "FC landing detected armed=" + armed + " alt=" + altitude);
-            }
-            if (now - fcLandingAt >= LANDING_CONFIRM_MS) {
-                fcAirborne = false;
-                fcAutoStarted = false;
-                fcTakeoffAt = 0;
-                fcLandingAt = 0;
-                SessionLog.log(this, "FC landed -> stop capture");
-                if (running) {
-                    stopCapture("FC landed");
-                }
-            }
-            return;
-        }
-        fcLandingAt = 0;
-        if (!fcAutoStarted && now - fcTakeoffAt >= autoStartDelayMs) {
-            fcAutoStarted = true;
-            SessionLog.log(this, "FC takeoff delay elapsed -> auto start capture");
-            startCaptureFromTrigger("FC takeoff delay");
-        }
-    }
-
-    // 精簡狀態字串（<=50 bytes），透過 STATUSTEXT 回覆地面站確認狀態
-    private String buildMavlinkStatus() {
+    // 把目前狀態交給 Python MAVLink server 回報地面站
+    private void publishMavlinkStatus() {
         String err = CaptureConfig.getLastError(this);
-        return String.format(Locale.US, "CAP RUN=%d PRO=%d CAM=%d N=%d ERR=%d",
-                running ? 1 : 0,
-                proStage,
-                cameraForeground ? 1 : 0,
-                CaptureConfig.getCaptureCount(this),
-                err.isEmpty() ? 0 : 1);
+        PyBridge.publishMavlinkStatus(running, proStage, cameraForeground,
+                CaptureConfig.getCaptureCount(this), !err.isEmpty());
     }
 
     @Override
@@ -287,10 +211,8 @@ public class CaptureAccessibilityService extends AccessibilityService {
         running = true;
         generation++;
         resetRuntimeState();
-        // 如果開始拍照當下飛控連線正常，拍照中若飛控訊息中斷就自動停止
-        captureFcLinkGuard = lastFcTelemetryAt > 0
-                && (SystemClock.uptimeMillis() - lastFcTelemetryAt
-                < CaptureConfig.FC_TELEMETRY_TIMEOUT_MS);
+        PyBridge.setCaptureRunning(true);
+        publishMavlinkStatus();
         lastLaunchAttempt = SystemClock.uptimeMillis();
         SessionLog.log(this, "START capture loop interval="
                 + CaptureConfig.getIntervalMs(this) + "ms");
@@ -310,7 +232,8 @@ public class CaptureAccessibilityService extends AccessibilityService {
         CaptureConfig.setStoppedByUser(this, true);
         boolean wasCameraForeground = cameraForeground;
         cameraForeground = false;
-        resetFcFlightState();
+        PyBridge.setCaptureRunning(false);
+        publishMavlinkStatus();
         releaseScreenWakeLock();
         mainHandler.removeCallbacksAndMessages(null);
         cancelOngoingNotification();
@@ -362,20 +285,12 @@ public class CaptureAccessibilityService extends AccessibilityService {
         CaptureConfig.setStoppedByUser(this, true);
         CaptureConfig.setLastError(this, reason);
         cameraForeground = false;
-        resetFcFlightState();
+        PyBridge.setCaptureRunning(false);
+        publishMavlinkStatus();
         releaseScreenWakeLock();
         mainHandler.removeCallbacksAndMessages(null);
         cancelOngoingNotification();
         showErrorNotification(reason);
-    }
-
-    private void resetFcFlightState() {
-        fcAirborne = false;
-        fcAutoStarted = false;
-        fcTakeoffAt = 0;
-        fcLandingAt = 0;
-        captureFcLinkGuard = false;
-        lastFcTelemetryAt = 0;
     }
 
     // 收到開始拍照命令時若螢幕關閉，用 WakeLock 嘗試點亮螢幕（後續由原廠相機保持螢幕常亮）
@@ -430,15 +345,6 @@ public class CaptureAccessibilityService extends AccessibilityService {
         }
         if (!StorageManager.hasAllFilesPermission(this)) {
             fatalStop("缺少「所有檔案存取權」權限");
-            return;
-        }
-        // 飛控失聯保護：拍照中若逾時沒收到任何飛控 MAVLink 訊息就自動停止
-        if (captureFcLinkGuard
-                && SystemClock.uptimeMillis() - lastFcTelemetryAt
-                > CaptureConfig.FC_TELEMETRY_TIMEOUT_MS) {
-            SessionLog.log(this, "FC telemetry timeout ("
-                    + CaptureConfig.FC_TELEMETRY_TIMEOUT_MS + "ms) -> stop capture");
-            stopCapture("FC telemetry timeout");
             return;
         }
         PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
@@ -509,9 +415,9 @@ public class CaptureAccessibilityService extends AccessibilityService {
             return;
         }
 
-        StorageManager.PrepResult prep = storage.prepareForCapture();
-        if (!prep.ok) {
-            fatalStop(prep.message);
+        String storageError = PyBridge.storagePrepare(this);
+        if (storageError != null) {
+            fatalStop(storageError);
             return;
         }
         AccessibilityNodeInfo shutter = CameraUiHelper.findShutterNode(this);
@@ -542,7 +448,12 @@ public class CaptureAccessibilityService extends AccessibilityService {
         PendingCapture pc = new PendingCapture();
         pc.clickTime = SystemClock.uptimeMillis();
         pc.candidates = new ArrayList<>();
-        File dir = storage.getCameraDir();
+        String camDirPath = PyBridge.storageCameraDir();
+        if (camDirPath == null) {
+            camDirPath = android.os.Environment.getExternalStoragePublicDirectory(
+                    android.os.Environment.DIRECTORY_DCIM).getAbsolutePath() + "/Camera";
+        }
+        File dir = new File(camDirPath);
         SimpleDateFormat fmt = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US);
         pc.expectedLabel = fmt.format(new Date(wallTimeMs));
         // Samsung 快門/存檔可能比點擊時間晚 1~3 秒，放寬檔名時間戳候選範圍
@@ -622,8 +533,9 @@ public class CaptureAccessibilityService extends AccessibilityService {
 
     private void onPhotoSaved(PendingCapture pc, File file) {
         String path = file.getAbsolutePath();
-        int[] wh = storage.readSize(path);
-        if (!storage.is50MpDimensions(wh[0], wh[1])) {
+        int[] wh = PyBridge.storageReadSize(path);
+        if (wh == null) wh = new int[]{0, 0};
+        if (!PyBridge.storageIs50Mp(wh[0], wh[1])) {
             // 可能點到其他模式（例如影片）或 50MP 設定跑掉：刪掉這張錯誤照片並重新進專業模式
             wrongFormatCount++;
             SessionLog.log(this, "photo not 50MP dims=" + wh[0] + "x" + wh[1]
@@ -644,8 +556,8 @@ public class CaptureAccessibilityService extends AccessibilityService {
         }
         wrongFormatCount = 0;
         // 修正 Samsung 相機可能寫入的直向 EXIF Orientation，讓照片以橫向顯示
-        storage.normalizeLandscapeExif(path, CaptureConfig.getUserRotation(this));
-        storage.registerCaptured(path);
+        PyBridge.storageNormalizeExif(this, path, CaptureConfig.getUserRotation(this));
+        PyBridge.storageRegister(this, path);
         long now = SystemClock.uptimeMillis();
         lastSuccessAt = now;
         long count = CaptureConfig.getCaptureCount(this) + 1L;
@@ -949,16 +861,15 @@ public class CaptureAccessibilityService extends AccessibilityService {
             stopCapture("service destroyed");
         }
         generation++;
+        statusHandler.removeCallbacks(statusPublisher);
         mainHandler.removeCallbacksAndMessages(null);
         cancelOngoingNotification();
         if (worker != null) {
             worker.shutdownNow();
             worker = null;
         }
-        if (mavlinkBridge != null) {
-            mavlinkBridge.stop();
-            mavlinkBridge = null;
-        }
+        PyBridge.setCaptureRunning(false);
+        PyBridge.stopMavlink();
         releaseScreenWakeLock();
         connected = false;
         super.onDestroy();

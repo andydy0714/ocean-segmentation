@@ -7,6 +7,9 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 
+import com.chaquo.python.Python;
+import com.chaquo.python.android.AndroidPlatform;
+
 import java.lang.ref.WeakReference;
 
 /**
@@ -22,6 +25,14 @@ public class OceanApp extends Application implements Application.ActivityLifecyc
     @Override
     public void onCreate() {
         super.onCreate();
+        if (!Python.isStarted()) {
+            Python.start(new AndroidPlatform(this));
+            try {
+                Python.getInstance().getModule("ocean_app.main").callAttr("on_app_start", this);
+            } catch (Exception e) {
+                android.util.Log.e("OceanSegPy", "Python start failed", e);
+            }
+        }
         registerActivityLifecycleCallbacks(this);
     }
 

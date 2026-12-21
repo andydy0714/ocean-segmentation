@@ -98,15 +98,15 @@ cd android
 .\gradlew.bat assembleDebug
 ```
 
-APK 產出位置（依 ABI 分開打包）：
-- 手機（實機）：`android\app\build\outputs\apk\debug\app-arm64-v8a-debug.apk`，約 20MB
-- 模擬器（x86_64）：`android\app\build\outputs\apk\debug\app-x86_64-debug.apk`，約 50MB
+APK 產出位置：
+- 通用 APK（含 arm64-v8a + x86_64，內嵌 Chaquopy Python runtime）：`android\app\build\outputs\apk\debug\app-debug.apk`
 
 ```powershell
-adb install -r app\build\outputs\apk\debug\app-arm64-v8a-debug.apk
+adb install -r android\app\build\outputs\apk\debug\app-debug.apk
 ```
 
-> `splits.abi` 會把 arm64-v8a 與 x86_64 分開，手機只需安裝 arm64 版。
+> 方案 A：Android Java 只保留 Activity/View、權限、AccessibilityService Android API、WakeLock、JNI NCNN 等外殼；
+> MAVLink server/parser、飛控起降判定、容量管理、設定讀寫已移至 `android/app/src/main/python/ocean_app/` 的 Python 模組，由 Chaquopy 執行。
 
 ### 模擬器測試
 

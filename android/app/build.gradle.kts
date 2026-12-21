@@ -1,5 +1,6 @@
 plugins {
     id("com.android.application")
+    id("com.chaquo.python")
 }
 
 android {
@@ -19,6 +20,10 @@ android {
                 cppFlags += "-std=c++17"
             }
         }
+
+        ndk {
+            abiFilters += listOf("arm64-v8a", "x86_64")
+        }
     }
 
     externalNativeBuild {
@@ -34,15 +39,6 @@ android {
         }
     }
 
-    splits {
-        abi {
-            isEnable = true
-            reset()
-            include("arm64-v8a", "x86_64")
-            isUniversalApk = false
-        }
-    }
-
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -51,4 +47,10 @@ android {
 
 dependencies {
     implementation("androidx.viewpager2:viewpager2:1.1.0")
+}
+
+chaquopy {
+    defaultConfig {
+        version = "3.12"
+    }
 }

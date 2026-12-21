@@ -290,14 +290,15 @@ cd android
 .\gradlew.bat assembleDebug
 ```
 
-APK（依 ABI 分開打包）：
+APK（通用 APK，內嵌 Chaquopy Python runtime，含 arm64-v8a 與 x86_64）：
 
-- 手機：`android\app\build\outputs\apk\debug\app-arm64-v8a-debug.apk`
-- 模擬器：`android\app\build\outputs\apk\debug\app-x86_64-debug.apk`
+- `android\app\build\outputs\apk\debug\app-debug.apk`
 
 ```powershell
-adb install -r app\build\outputs\apk\debug\app-arm64-v8a-debug.apk
+adb install -r android\app\build\outputs\apk\debug\app-debug.apk
 ```
+
+方案 A 架構：Android Java 保留 Activity/View、權限、Service 宣告、AccessibilityService API 橋接與 NCNN Vulkan JNI；MAVLink/飛控判定/容量管理/設定由 `android\app\src\main\python\ocean_app\` Python 模組實作。
 
 ### App 功能與計時
 

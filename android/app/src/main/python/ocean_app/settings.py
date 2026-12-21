@@ -1,0 +1,145 @@
+"""OceanSeg Python 設定層：直接讀寫與 Android UI 共用的 SharedPreferences。
+
+鍵值與 Java 端 CaptureConfig 保持一致，讓 Java 外殼的設定頁與 Python 核心
+（拍照流程、MAVLink、飛控判定、容量管理）看到同一份設定。
+"""
+
+import json
+
+from java import jclass
+
+PREFS_NAME = "auto_capture_50mp_prefs"
+KEY_INTERVAL_MS = "interval_ms"
+KEY_USER_ROTATION = "user_rotation"
+KEY_RUNNING = "running"
+KEY_STOPPED_BY_USER = "stopped_by_user"
+KEY_CAPTURE_COUNT = "capture_count"
+KEY_LAST_ERROR = "last_error"
+KEY_TAKEOFF_DELAY_MS = "takeoff_auto_start_delay_ms"
+KEY_CAPTURED_FILES_PY = "captured_files_py"
+KEY_CAPTURED_FILES_OLD = "captured_files"
+
+DEFAULT_INTERVAL_MS = 2000
+DEFAULT_ROTATION = 1  # Surface.ROTATION_90
+DEFAULT_TAKEOFF_DELAY_MS = 10000
+
+
+def _prefs(context):
+    return context.getSharedPreferences(PREFS_NAME, 0)
+
+
+def get_interval_ms(context):
+    try:
+        value = int(_prefs(context).getLong(KEY_INTERVAL_MS, DEFAULT_INTERVAL_MS))
+        return max(200, value)
+    except Exception:
+        return DEFAULT_INTERVAL_MS
+
+
+def set_interval_ms(context, ms):
+    _prefs(context).edit().putLong(KEY_INTERVAL_MS, int(ms)).apply()
+
+
+def get_takeoff_delay_ms(context):
+    try:
+        value = int(_prefs(context).getLong(KEY_TAKEOFF_DELAY_MS, DEFAULT_TAKEOFF_DELAY_MS))
+        return max(1000, value)
+    except Exception:
+        return DEFAULT_TAKEOFF_DELAY_MS
+
+
+def set_takeoff_delay_ms(context, ms):
+    _prefs(context).edit().putLong(KEY_TAKEOFF_DELAY_MS, int(ms)).apply()
+
+
+def get_user_rotation(context):
+    try:
+        value = int(_prefs(context).getInt(KEY_USER_ROTATION, DEFAULT_ROTATION))
+        return value if value in (1, 3) else DEFAULT_ROTATION
+    except Exception:
+        return DEFAULT_ROTATION
+
+
+def set_user_rotation(context, rotation):
+    _prefs(context).edit().putInt(KEY_USER_ROTATION, int(rotation)).apply()
+
+
+def is_running(context):
+    try:
+        return bool(_prefs(context).getBoolean(KEY_RUNNING, False))
+    except Exception:
+        return False
+
+
+def set_running(context, running):
+    _prefs(context).edit().putBoolean(KEY_RUNNING, bool(running)).apply()
+
+
+def is_stopped_by_user(context):
+    try:
+        return bool(_prefs(context).getBoolean(KEY_STOPPED_BY_USER, False))
+    except Exception:
+        return False
+
+
+def set_stopped_by_user(context, stopped):
+    _prefs(context).edit().putBoolean(KEY_STOPPED_BY_USER, bool(stopped)).apply()
+
+
+def get_capture_count(context):
+    try:
+        return int(_prefs(context).getLong(KEY_CAPTURE_COUNT, 0))
+    except Exception:
+        return 0
+
+
+def set_capture_count(context, count):
+    _prefs(context).edit().putLong(KEY_CAPTURE_COUNT, int(count)).apply()
+
+
+def get_last_error(context):
+    try:
+        value = _prefs(context).getString(KEY_LAST_ERROR, "")
+        if value is None:
+            return ""
+        return value if value is not None else ""
+    except Exception:
+        return ""
+
+
+def set_last_error(context, error):
+    _prefs(context).edit().putString(KEY_LAST_ERROR, str(error or "")).apply()
+
+
+def get_captured_files(context):
+    """回傳本服務拍過的照片路徑清單（JSON 儲存在 prefs，相容舊 Java StringSet）。"""
+    prefs = _prefs(context)
+    raw = prefs.getString(KEY_CAPTURED_FILES_PY, "")
+    if raw:
+        try:
+            data = json.loads(str(raw))
+            if isinstance(data, list):
+                return [str(x) for x in data]
+        except Exception:
+            pass
+    # 舊版 Java StorageManager 使用 StringSet，改成 list 後寫回新 key
+    result = []
+    try:
+        old = prefs.getStringSet(KEY_CAPTURED_FILES_OLD, None)
+        if old is not None:
+            it = old.iterator()
+            while it.hasNext():
+                result.append(str(it.next()))
+    except Exception:
+        pass
+    if result:
+        set_captured_files(context, result)
+    return result
+
+
+def set_captured_files(context, files):
+    try:
+        payload = json.dumps([str(p) for p in files], ensure_ascii=False)
+        _prefs(context).edit().putString(KEY_CAPTURED_FILES_PY, payload).apply()
+    except Exception:
+        pass
