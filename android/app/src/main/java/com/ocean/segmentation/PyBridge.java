@@ -58,6 +58,42 @@ public final class PyBridge {
         }
     }
 
+    // ---------- 真飛控連線（TCP client / USB serial 共用 Python StreamMavlinkParser） ----------
+
+    public static void startFcTcpClient(String host, int port) {
+        try {
+            module("ocean_app.mavlink_bridge").callAttr("start_fc_tcp_client", host, port);
+        } catch (Exception e) {
+            Log.e(TAG, "startFcTcpClient failed", e);
+        }
+    }
+
+    public static void stopFcTcpClient() {
+        try {
+            module("ocean_app.mavlink_bridge").callAttr("stop_fc_tcp_client");
+        } catch (Exception e) {
+            Log.e(TAG, "stopFcTcpClient failed", e);
+        }
+    }
+
+    public static void usbSerialFeedHex(String hex) {
+        try {
+            module("ocean_app.mavlink_bridge").callAttr("usb_feed_hex", hex);
+        } catch (Exception e) {
+            Log.e(TAG, "usbSerialFeedHex failed", e);
+        }
+    }
+
+    public static String usbSerialTakeTxHex() {
+        try {
+            PyObject obj = module("ocean_app.mavlink_bridge").callAttr("usb_take_tx_hex");
+            return obj == null ? "" : obj.toString();
+        } catch (Exception e) {
+            Log.e(TAG, "usbSerialTakeTxHex failed", e);
+            return "";
+        }
+    }
+
     // ---------- 設定（ocean_app.settings） ----------
 
     private static long settingsGetLong(String attr, Context context, long fallback) {

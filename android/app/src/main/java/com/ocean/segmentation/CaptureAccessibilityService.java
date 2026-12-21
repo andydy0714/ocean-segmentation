@@ -88,6 +88,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
     private View overlayView;
     private WindowManager overlayWindowManager;
     private boolean overlayMissingLogged = false;
+    private UsbSerialBridge usbSerialBridge;
     // Python MAVLink / 飛控 controller 回呼 Java 外殼
     private final MavlinkEvents mavlinkEvents = new MavlinkEvents() {
         @Override
@@ -178,8 +179,78 @@ public class CaptureAccessibilityService extends AccessibilityService {
         createNotificationChannel();
         // 真正 MAVLink server 與飛控狀態判定在 Python ocean_app.mavlink_bridge
         PyBridge.startMavlink(this, mavlinkEvents);
+        startFcTransports();
         ensureOverlayIfPermitted();
         statusHandler.postDelayed(statusPublisher, 0L);
+    }
+
+    // 真飛控連線：USB Host serial（USB OTG）＋ 可選 TCP client（模擬器/SITL 測試）
+    private void startFcTransports() {
+        try {
+            usbSerialBridge = new UsbSerialBridge(this);
+            usbSerialBridge.start();
+        } catch (Exception e) {
+            SessionLog.log(this, "USB serial bridge start failed: " + e);
+        }
+        String host = null;
+        int port = 5760;
+        try {
+            // 測試/進階設定：files/fc_tcp.txt 放 host:port 或單行 host（預設 port 5760）
+            java.io.File cfgFile = new java.io.File(getFilesDir(), "fc_tcp.txt");
+            if (cfgFile.isFile()) {
+                String content = new String(java.nio.file.Files.readAllBytes(
+                        cfgFile.toPath()), java.nio.charset.StandardCharsets.UTF_8).trim();
+                String firstLine = content.split("\\r?\\n")[0].trim();
+                if (!firstLine.isEmpty()) {
+                    if (firstLine.contains(":")) {
+                        String[] parts = firstLine.split(":", 2);
+                        host = parts[0];
+                        port = Integer.parseInt(parts[1]);
+                    } else {
+                        host = firstLine;
+                    }
+                }
+            }
+            android.content.SharedPreferences prefs = getSharedPreferences(
+                    "auto_capture_50mp_prefs", MODE_PRIVATE);
+            String h = host != null ? "" : prefs.getString("fc_tcp_host", "");
+            if (h != null && !h.trim().isEmpty()) {
+                host = h.trim();
+                String p = prefs.getString("fc_tcp_port", "");
+                if (p != null && !p.trim().isEmpty()) {
+                    port = Integer.parseInt(p.trim());
+                } else if (host.contains(":")) {
+                    String[] parts = host.split(":", 2);
+                    host = parts[0];
+                    port = Integer.parseInt(parts[1]);
+                }
+            }
+            if (host == null && isEmulator()) {
+                // Android 模擬器可透過 10.0.2.2 連到 host 的 SITL TCP 5760
+                host = "10.0.2.2";
+                port = 5760;
+            }
+        } catch (Exception e) {
+            SessionLog.log(this, "FC TCP config parse failed: " + e);
+        }
+        if (host != null) {
+            SessionLog.log(this, "FC TCP client target=" + host + ":" + port);
+            PyBridge.startFcTcpClient(host, port);
+        }
+    }
+
+    private boolean isEmulator() {
+        try {
+            return Build.FINGERPRINT.startsWith("generic")
+                    || Build.FINGERPRINT.contains("emulator")
+                    || Build.MODEL.contains("Emulator")
+                    || Build.MODEL.contains("Android SDK")
+                    || Build.HARDWARE.contains("goldfish")
+                    || Build.HARDWARE.contains("ranchu")
+                    || Build.PRODUCT.contains("sdk");
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private void startCaptureFromTrigger(String reason) {
@@ -925,7 +996,12 @@ public class CaptureAccessibilityService extends AccessibilityService {
             worker = null;
         }
         PyBridge.setCaptureRunning(false);
+        PyBridge.stopFcTcpClient();
         PyBridge.stopMavlink();
+        if (usbSerialBridge != null) {
+            usbSerialBridge.stop();
+            usbSerialBridge = null;
+        }
         releaseScreenWakeLock();
         removeOverlay();
         connected = false;

@@ -23,6 +23,7 @@ COMPID = 100  # MAV_COMP_ID_CAMERA
 
 MSG_HEARTBEAT = 0
 MSG_GLOBAL_POSITION_INT = 33
+MSG_REQUEST_DATA_STREAM = 66
 MSG_VFR_HUD = 74
 MSG_COMMAND_LONG = 76
 MSG_COMMAND_ACK = 77
@@ -56,12 +57,14 @@ def _crc_accum_byte(b, crc):
 
 
 def _crc_extra(msgid):
-    return {MSG_HEARTBEAT: 50, MSG_COMMAND_LONG: 152,
-            MSG_COMMAND_ACK: 143, MSG_STATUSTEXT: 83}.get(msgid, 0)
+    return {MSG_HEARTBEAT: 50, MSG_REQUEST_DATA_STREAM: 148,
+            MSG_COMMAND_LONG: 152, MSG_COMMAND_ACK: 143,
+            MSG_STATUSTEXT: 83}.get(msgid, 0)
 
 
-def _pack_v1(seq, msgid, payload):
-    body = bytes([len(payload), seq & 0xFF, SYSID, COMPID, msgid & 0xFF]) + bytes(payload)
+def _pack_v1(seq, msgid, payload, sysid=SYSID, compid=COMPID):
+    body = (bytes([len(payload), seq & 0xFF, sysid & 0xFF, compid & 0xFF,
+                   msgid & 0xFF]) + bytes(payload))
     crc = 0xFFFF
     for b in body:
         crc = _crc_accum_byte(b, crc)
@@ -229,8 +232,9 @@ class MavlinkServer:
                             last_armed = bool(base_mode & MAV_MODE_FLAG_SAFETY_ARMED)
                             self.controller.on_telemetry(last_armed, last_alt)
                     elif msgid == MSG_VFR_HUD and plen >= 12:
-                        last_alt = struct.unpack_from("<f", buf, payload_off + 8)[0]
-                        self.controller.on_telemetry(last_armed, last_alt)
+                        # 真飛控的 VFR_HUD.alt 是海拔高度(AMSL)，不能拿來判斷起降；
+                        # 只用 GLOBAL_POSITION_INT.relative_alt（相對起飛點高度）
+                        pass
                     elif msgid == MSG_GLOBAL_POSITION_INT and plen >= 20:
                         rel_alt = struct.unpack_from("<i", buf, payload_off + 16)[0]
                         last_alt = rel_alt / 1000.0
@@ -272,8 +276,103 @@ class MavlinkServer:
                 pass
 
 
+class StreamMavlinkParser:
+    """Stream transport（USB serial / TCP client）的 MAVLink 解析與送資料佇列。"""
+
+    def __init__(self, controller, source_name):
+        self.controller = controller
+        self.source_name = source_name
+        self.lock = threading.RLock()
+        self.buf = bytearray()
+        self.last_armed = False
+        self.last_alt = 0.0
+        self.seq = 0
+        self.requested_stream = False
+        self.heartbeat_seen = False
+        self.tx = bytearray()
+
+    def _queue_request_stream(self):
+        # REQUEST_DATA_STREAM(66): rate=4Hz, target sys=1 comp=1, stream ALL, start=1
+        payload = struct.pack("<HBBBB", 4, 1, 1, 0, 1)
+        # 以 GCS 身分 sysid=255 compid=190 向飛控要求遙測串流
+        pkt = _pack_v1(self.seq, MSG_REQUEST_DATA_STREAM, payload,
+                       sysid=255, compid=190)
+        self.seq = (self.seq + 1) & 0xFF
+        self.tx.extend(pkt)
+
+    def feed(self, data):
+        if not data:
+            return
+        with self.lock:
+            self.buf.extend(data)
+            pos = 0
+            buf = self.buf
+            while pos < len(buf):
+                magic = buf[pos]
+                if magic == 0xFE:
+                    if len(buf) - pos < 2:
+                        break
+                    plen = buf[pos + 1]
+                    frame_len = 8 + plen
+                    if len(buf) - pos < frame_len:
+                        break
+                    msgid = buf[pos + 5]
+                    payload_off = pos + 6
+                elif magic == 0xFD:
+                    if len(buf) - pos < 10:
+                        break
+                    plen = buf[pos + 1]
+                    incompat = buf[pos + 2]
+                    sig_len = 13 if (incompat & 0x01) else 0
+                    frame_len = 12 + plen + sig_len
+                    if len(buf) - pos < frame_len:
+                        break
+                    msgid = (buf[pos + 7] | (buf[pos + 8] << 8)
+                             | (buf[pos + 9] << 16))
+                    payload_off = pos + 10
+                else:
+                    pos += 1
+                    continue
+
+                if msgid == MSG_HEARTBEAT and plen >= 7:
+                    mav_type = buf[payload_off + 4]
+                    base_mode = buf[payload_off + 6]
+                    if mav_type != MAV_TYPE_CAMERA:
+                        # 飛控 component id 通常是 1，不是相機 100
+                        self.last_armed = bool(base_mode & MAV_MODE_FLAG_SAFETY_ARMED)
+                        if not self.heartbeat_seen:
+                            self.heartbeat_seen = True
+                            _log(None, "%s FC heartbeat received type=%d armed=%s"
+                                 % (self.source_name, mav_type, self.last_armed))
+                        self.controller.on_telemetry(self.last_armed, self.last_alt)
+                        if not self.requested_stream:
+                            self.requested_stream = True
+                            self._queue_request_stream()
+                elif msgid == MSG_VFR_HUD and plen >= 12:
+                    # VFR_HUD.alt 是 AMSL 海拔；起飛/降落只看 GLOBAL_POSITION_INT.relative_alt
+                    pass
+                elif msgid == MSG_GLOBAL_POSITION_INT and plen >= 20:
+                    rel_alt = struct.unpack_from("<i", buf, payload_off + 16)[0]
+                    self.last_alt = rel_alt / 1000.0
+                    self.controller.on_telemetry(self.last_armed, self.last_alt)
+                pos += frame_len
+            if pos > 0:
+                del buf[:pos]
+
+    def take_tx(self):
+        with self.lock:
+            if not self.tx:
+                return b""
+            data = bytes(self.tx)
+            self.tx.clear()
+            return data
+
+
 _server = None
 _server_lock = threading.Lock()
+_fc_tcp_running = False
+_fc_tcp_thread = None
+_usb_parser = None
 
 
 def start_server(context, sink):
@@ -311,3 +410,85 @@ def set_capture_running(running):
         s = _server
     if s is not None:
         s.controller.set_running(running)
+
+
+def _get_controller():
+    with _server_lock:
+        s = _server
+    return s.controller if s is not None else None
+
+
+def start_fc_tcp_client(host, port):
+    """以 TCP client 連到飛控/SITL（例如模擬器的 10.0.2.2:5760）。"""
+    global _fc_tcp_running, _fc_tcp_thread
+    stop_fc_tcp_client()
+    _fc_tcp_running = True
+
+    def loop():
+        controller = _get_controller()
+        if controller is None:
+            _log(None, "FC TCP client aborted: MAVLink server not started")
+            return
+        while _fc_tcp_running:
+            sock = None
+            parser = StreamMavlinkParser(controller, "tcp:%s:%s" % (host, port))
+            try:
+                sock = socket.create_connection((str(host), int(port)), timeout=5.0)
+                sock.settimeout(0.2)
+                _log(None, "FC TCP client connected %s:%s" % (host, port))
+                connected = True
+                while _fc_tcp_running:
+                    with parser.lock:
+                        tx = parser.take_tx()
+                    if tx:
+                        sock.sendall(tx)
+                    try:
+                        data = sock.recv(4096)
+                    except socket.timeout:
+                        continue
+                    if not data:
+                        break
+                    parser.feed(data)
+            except Exception as e:
+                _log(None, "FC TCP client exception: %s" % e)
+            finally:
+                try:
+                    if sock is not None:
+                        sock.close()
+                except Exception:
+                    pass
+            if _fc_tcp_running:
+                time.sleep(2.0)
+
+    _fc_tcp_thread = threading.Thread(target=loop, daemon=True)
+    _fc_tcp_thread.start()
+
+
+def stop_fc_tcp_client():
+    global _fc_tcp_running
+    _fc_tcp_running = False
+
+
+def usb_feed_hex(hexstr):
+    """Java USB Host serial 讀到的 bytes（hex）餵給 USB parser。"""
+    global _usb_parser
+    controller = _get_controller()
+    if controller is None:
+        return
+    if _usb_parser is None:
+        _usb_parser = StreamMavlinkParser(controller, "usb-serial")
+    try:
+        data = bytes.fromhex(str(hexstr))
+    except Exception:
+        return
+    _usb_parser.feed(data)
+
+
+def usb_take_tx_hex():
+    global _usb_parser
+    if _usb_parser is None:
+        return ""
+    try:
+        return _usb_parser.take_tx().hex()
+    except Exception:
+        return ""

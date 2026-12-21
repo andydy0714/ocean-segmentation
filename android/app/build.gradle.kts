@@ -47,6 +47,7 @@ android {
 
 dependencies {
     implementation("androidx.viewpager2:viewpager2:1.1.0")
+    implementation("com.github.mik3y:usb-serial-for-android:3.9.0")
 }
 
 chaquopy {
