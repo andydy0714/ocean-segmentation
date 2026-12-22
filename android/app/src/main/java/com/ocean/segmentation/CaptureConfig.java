@@ -20,7 +20,7 @@ public final class CaptureConfig {
     public static final long CAMERA_MISSING_CONFIRM_MS = 5000L;
     public static final long CAMERA_RESTART_COOLDOWN_MS = 5000L;
     public static final long CAPTURE_TIMEOUT_MS = 12000L;
-    public static final long MAX_MEDIA_BYTES = 180L * 1024L * 1024L * 1024L;
+    public static final long MAX_MEDIA_BYTES = 190L * 1024L * 1024L * 1024L;
     public static final long MIN_FREE_BYTES = 5L * 1024L * 1024L * 1024L;
     public static final long MIN_50MP_PIXELS = 40_000_000L;
     public static final long MAX_50MP_PIXELS = 60_000_000L;

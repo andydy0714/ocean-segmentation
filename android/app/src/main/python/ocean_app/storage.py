@@ -1,7 +1,7 @@
 """OceanSeg Python 容量管理模組。
 
 規則與原本 Java StorageManager 相同：
-- 本服務拍的照片總容量 > 180GB 或手機剩餘空間 < 5GB 時，在拍照前刪除照片
+- 本服務拍的照片總容量 > 190GB 或手機剩餘空間 < 5GB 時，在拍照前刪除照片
 - 只刪本服務記錄的照片，排除最新 3 張與 30 秒內修改的檔案，隨機挑一張刪除
 - 每張新照片記錄到 captured_files，最多嘗試 30 次刪除
 - 拍照後把 EXIF Orientation 正規化為橫向
@@ -16,7 +16,7 @@ from java import jclass
 
 from ocean_app import settings
 
-MAX_MEDIA_BYTES = 180 * 1024 * 1024 * 1024
+MAX_MEDIA_BYTES = 190 * 1024 * 1024 * 1024
 MIN_FREE_BYTES = 5 * 1024 * 1024 * 1024
 MIN_50MP_PIXELS = 40000000
 MAX_50MP_PIXELS = 60000000
