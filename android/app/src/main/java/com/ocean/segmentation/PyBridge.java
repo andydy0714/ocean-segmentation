@@ -193,13 +193,13 @@ public final class PyBridge {
         settingsSet("set_interval_ms", context, ms);
     }
 
-    // 讀取起飛後延遲開始拍照（毫秒）。
+    // 讀取解鎖電機後延遲開始拍照（毫秒）。
     public static long getTakeoffAutoStartDelayMs(Context context) {
         return settingsGetLong("get_takeoff_delay_ms", context,
                 CaptureConfig.DEFAULT_TAKEOFF_AUTO_START_DELAY_MS);
     }
 
-    // 儲存起飛後延遲開始拍照（毫秒）。
+    // 儲存解鎖電機後延遲開始拍照（毫秒）。
     public static void setTakeoffAutoStartDelayMs(Context context, long ms) {
         settingsSet("set_takeoff_delay_ms", context, ms);
     }

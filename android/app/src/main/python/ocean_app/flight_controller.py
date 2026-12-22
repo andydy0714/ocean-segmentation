@@ -7,6 +7,7 @@ from java import jclass
 
 from ocean_app import settings
 
+# 高度 1m 只代表「實際飛過」，之後才能在 <=0.5m 提前判定降落；解鎖拍照計時不看高度
 TAKEOFF_ALT_M = 1.0
 LANDING_ALT_M = 0.5
 LANDING_CONFIRM_SEC = 1.0

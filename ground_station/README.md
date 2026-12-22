@@ -5,7 +5,7 @@
 ## 目前內容
 
 - `ground_station_camera_control.py`：透過 USB ADB forward 的 MAVLink TCP 連線控制手機「相機拍照」開始 / 停止 / 查狀態。
-- `simulated_flight_controller.py`：電腦模擬飛控（HEARTBEAT / VFR_HUD / GLOBAL_POSITION_INT），模擬起飛 → 5m 飛行 → 降落，手機會在起飛後 10 秒自動開始拍照、降落後停止。
+- `simulated_flight_controller.py`：電腦模擬飛控（HEARTBEAT / VFR_HUD / GLOBAL_POSITION_INT），模擬起飛 → 5m 飛行 → 降落，手機在解鎖電機後依延遲設定（預設 10 秒）自動開始拍照、降落或上鎖後停止。
 
 ## 使用方式
 
@@ -50,12 +50,12 @@ Python MAVLink 核心
 - android/app/src/main/python/ocean_app/flight_controller.py
   - 飛控狀態機：
     - armed=true 解鎖電機 → 開始飛行計時
-    - 經過「起飛多久開始拍照」設定 → 自動開始拍照
+    - 經過「解鎖電機之後多久開始拍照」設定 → 自動開始拍照（armed 即開始計時，不看高度）
     - armed=false 上鎖，或飛過後高度 ≤ 0.5m → 停止拍照
     - 5 秒沒收到飛控 MAVLink 訊息 → 自動停止拍照
   - 控制 onCaptureStart / onCaptureStop callback
 - android/app/src/main/python/ocean_app/settings.py
-  - 讀寫拍照間隔、起飛後延遲、設定值，供飛行控制使用
+  - 讀寫拍照間隔、解鎖電機後延遲、設定值，供飛行控制使用
 
 Java Android 外殼 / 傳輸層
 

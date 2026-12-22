@@ -40,12 +40,12 @@ public final class CaptureConfig {
         PyBridge.setIntervalMs(context, ms);
     }
 
-    // 讀取起飛後延遲開始拍照時間。
+    // 讀取解鎖電機後延遲開始拍照時間（armed=true 即開始計時）。
     public static long getTakeoffAutoStartDelayMs(Context context) {
         return PyBridge.getTakeoffAutoStartDelayMs(context);
     }
 
-    // 儲存起飛後延遲開始拍照時間。
+    // 儲存解鎖電機後延遲開始拍照時間。
     public static void setTakeoffAutoStartDelayMs(Context context, long ms) {
         PyBridge.setTakeoffAutoStartDelayMs(context, ms);
     }

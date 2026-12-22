@@ -2,8 +2,9 @@
 
 測試流程：
   地面待命 2 秒 → 解鎖起飛爬升到 5m（約 2 秒）→ 飛行 60 秒 → 下降降落 → 上鎖
-手機端偵測 armed=true 且高度 >= 1m 視為起飛，10 秒後（TAKEOFF_AUTO_START_DELAY_MS）
-自動開始「相機拍照」；高度 <= 0.5m 或上鎖持續 1 秒視為降落，自動停止。
+手機端偵測 armed=true（解鎖電機）就開始計時，經過「解鎖電機之後多久開始拍照」設定
+（10 秒或 TAKEOFF_AUTO_START_DELAY_MS）後自動開始「相機拍照」；不看高度。
+實際飛過（高度曾達 1m）後降到 <= 0.5m 或上鎖持續 1 秒視為降落，自動停止。
 
 使用方式（手機 USB 連電腦）：
   1. adb forward tcp:5760 tcp:5760
@@ -62,7 +63,7 @@ def main():
     print("模擬飛控已連線 TCP 5760 (system=1 component=1)")
     print("流程：地面 %.0fs -> 起飛爬升 %.0fs -> 5m 飛行 %.0fs -> 降落 %.0fs -> 上鎖" % (
         GROUND_WAIT, TAKEOFF_RAMP, HOVER_SECONDS, LAND_RAMP))
-    print("手機應在起飛後約 10 秒自動開始拍照，降落後自動停止")
+    print("手機應在解鎖電機後約 10 秒自動開始拍照，降落或上鎖後自動停止")
 
     t0 = time.time()
     last_print_phase = ""

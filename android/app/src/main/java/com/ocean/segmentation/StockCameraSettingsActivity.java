@@ -21,12 +21,12 @@ public class StockCameraSettingsActivity extends Activity {
     private static final String[] INTERVAL_LABELS = {
             "1 秒", "2 秒", "3 秒", "5 秒", "10 秒", "30 秒", "60 秒"
     };
-    // 起飛後延遲多久自動開始拍照
+    // 解鎖電機後延遲多久自動開始拍照（armed 即開始計時，不要求高度）
     private static final long[] TAKEOFF_DELAY_VALUES_MS = {
-            10000L, 60000L, 300000L, 600000L, 1200000L, 1800000L
+            1000L, 10000L, 60000L, 300000L, 600000L, 1200000L, 1800000L
     };
     private static final String[] TAKEOFF_DELAY_LABELS = {
-            "10 秒", "1 分鐘", "5 分鐘", "10 分鐘", "20 分鐘", "30 分鐘"
+            "1 秒", "10 秒", "1 分鐘", "5 分鐘", "10 分鐘", "20 分鐘", "30 分鐘"
     };
 
     // 建立相機拍照設定頁（拍照間隔與起飛延遲）。
@@ -109,13 +109,13 @@ public class StockCameraSettingsActivity extends Activity {
         root.addView(divider2, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 2));
 
-        // 起飛多久開始拍照（飛控 armed + 高度 >= 1m 後延遲多久自動開始）
+        // 解鎖電機之後多久開始拍照（飛控 armed=true 就開始計時，不要求高度）
         LinearLayout takeoffRow = new LinearLayout(this);
         takeoffRow.setOrientation(LinearLayout.HORIZONTAL);
         takeoffRow.setGravity(Gravity.CENTER_VERTICAL);
         takeoffRow.setPadding(0, 36, 0, 20);
         TextView takeoffLabel = new TextView(this);
-        takeoffLabel.setText("起飛多久開始拍照");
+        takeoffLabel.setText("解鎖電機之後多久開始拍照");
         takeoffLabel.setTextSize(17);
         takeoffLabel.setTextColor(0xFF222222);
         takeoffRow.addView(takeoffLabel, new LinearLayout.LayoutParams(
@@ -135,29 +135,32 @@ public class StockCameraSettingsActivity extends Activity {
             }
         }
         takeoffSpinner.setSelection(takeoffSelected);
+        final boolean[] takeoffBinding = new boolean[]{true};
         takeoffSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            // 儲存起飛後延遲開始拍照設定。
+            // 儲存解鎖電機後延遲開始拍照設定。
             @Override
             public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
-                if (!binding[0] && pos >= 0 && pos < TAKEOFF_DELAY_VALUES_MS.length) {
+                if (!takeoffBinding[0] && pos >= 0 && pos < TAKEOFF_DELAY_VALUES_MS.length) {
                     CaptureConfig.setTakeoffAutoStartDelayMs(StockCameraSettingsActivity.this,
                             TAKEOFF_DELAY_VALUES_MS[pos]);
                 }
             }
 
-            // 維持原起飛延遲設定。
+            // 維持原解鎖後延遲設定。
             @Override
             public void onNothingSelected(AdapterView<?> parent) {
             }
         });
+        takeoffBinding[0] = false;
         takeoffRow.addView(takeoffSpinner);
         root.addView(takeoffRow);
 
         TextView hint = new TextView(this);
         hint.setText("拍照間隔：用於「相機拍照」：Samsung 原廠相機 50MP 專業模式的定時按快門間隔。"
                 + "50MP 處理較慢時，相機忙碌的點擊可能被忽略。\n"
-                + "起飛多久開始拍照：飛控回報 armed=true 且高度達 1m 後，延遲多久自動開始拍照；"
-                + "降落（高度 <=0.5m 或上鎖持續 1 秒）會自動停止。");
+                + "解鎖電機之後多久開始拍照：飛控回報 armed=true（解鎖電機）就開始計時，"
+                + "延遲多久後自動開始拍照，不要求高度達 1m。"
+                + "實際飛過（高度曾達 1m）後降到 <=0.5m，或上鎖（armed=false）持續 1 秒，會自動停止。");
         hint.setTextSize(13);
         hint.setTextColor(0xFF666666);
         hint.setLineSpacing(0f, 1.2f);

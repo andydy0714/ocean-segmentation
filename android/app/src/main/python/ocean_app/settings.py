@@ -44,7 +44,7 @@ def set_interval_ms(context, ms):
 
 
 def get_takeoff_delay_ms(context):
-    """讀取起飛後延遲多久開始拍照（毫秒）。"""
+    """讀取解鎖電機後延遲多久開始拍照（毫秒，最小 1000ms，armed=true 即開始計時）。"""
     try:
         value = int(_prefs(context).getLong(KEY_TAKEOFF_DELAY_MS, DEFAULT_TAKEOFF_DELAY_MS))
         return max(1000, value)
@@ -53,7 +53,7 @@ def get_takeoff_delay_ms(context):
 
 
 def set_takeoff_delay_ms(context, ms):
-    """儲存起飛後延遲開始拍照設定。"""
+    """儲存解鎖電機後延遲開始拍照設定。"""
     _prefs(context).edit().putLong(KEY_TAKEOFF_DELAY_MS, int(ms)).apply()
 
 

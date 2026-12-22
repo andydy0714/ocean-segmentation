@@ -17,7 +17,7 @@
 - 手機需已開啟 OceanSeg 無障礙服務、所有檔案存取權與區域網路權限。
 - Docker 容器的 5760/5762 需映射到主機 0.0.0.0（預設 desktop 專案設定即如此）。
 - 手機與電腦需在同一個 Wi-Fi 區網。
-- 飛控若設定「起飛後延遲 10 分鐘」，請加大 --hold 或等腳本自動依手機設定延長。
+- 飛控若設定「解鎖電機後延遲 10 分鐘」，請加大 --hold 或等腳本自動依手機設定延長。
 """
 from __future__ import annotations
 
@@ -219,7 +219,7 @@ class PhoneController:
         return False
 
     def read_prefs_delay_ms(self):
-        """讀取 App 的起飛後延遲設定（毫秒），讀不到時回傳預設 10000。"""
+        """讀取 App 的解鎖電機後延遲設定（毫秒），讀不到時回傳預設 10000。"""
         result = self.sh(["shell", "run-as", APP_PKG, "cat", PREFS_PATH])
         match = re.search(r'name="takeoff_auto_start_delay_ms" value="(\d+)"', result.stdout)
         return int(match.group(1)) if match else 10000
@@ -526,7 +526,7 @@ def main():
         if phone is not None:
             delay_ms = phone.read_prefs_delay_ms()
         hold_seconds = max(args.hold, delay_ms / 1000.0 + 20.0)
-        print("[SETUP] 手機起飛後延遲設定：%.1f 秒；本次保持 %.1f 秒"
+        print("[SETUP] 手機解鎖電機後延遲設定：%.1f 秒；本次保持 %.1f 秒"
               % (delay_ms / 1000.0, hold_seconds))
 
         wait_ekf_ready(conn, args.ekf_timeout)
