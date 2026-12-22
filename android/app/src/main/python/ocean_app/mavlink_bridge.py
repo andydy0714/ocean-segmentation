@@ -392,13 +392,18 @@ _server = None
 _server_lock = threading.Lock()
 _fc_tcp_running = False
 _fc_tcp_thread = None
+_fc_tcp_target = None
+_fc_tcp_gen = 0
 _usb_parser = None
 
 
 def start_server(context, sink):
-    """Java 呼叫入口：建立並啟動全域 MAVLink server。"""
+    """Java 呼叫入口：建立並啟動全域 MAVLink server（已啟動時不重複啟動）。"""
     global _server
     with _server_lock:
+        if _server is not None and _server.running:
+            _log(context, "MAVLink server already running; skip duplicate start")
+            return
         if _server is not None:
             try:
                 _server.stop()
@@ -443,11 +448,41 @@ def _get_controller():
     return s.controller if s is not None else None
 
 
+def fc_heartbeat_active():
+    """Java 查詢用：目前是否持續收到飛控心跳/遙測，用於保持螢幕常亮。"""
+    controller = _get_controller()
+    if controller is None:
+        return False
+    try:
+        return bool(controller.heartbeat_active())
+    except Exception:
+        return False
+
+
+def fc_capture_watchdog_needed():
+    """Java 查詢用：飛控已解鎖且起飛延遲已到，拍照 watchdog 應確保正在拍照。"""
+    controller = _get_controller()
+    if controller is None:
+        return False
+    try:
+        return bool(controller.capture_watchdog_needed())
+    except Exception:
+        return False
+
+
 def start_fc_tcp_client(host, port):
     """以 TCP client 連到飛控/SITL（例如模擬器的 10.0.2.2:5760）。"""
-    global _fc_tcp_running, _fc_tcp_thread
+    global _fc_tcp_running, _fc_tcp_thread, _fc_tcp_target, _fc_tcp_gen
+    target = (str(host), int(port))
+    if (_fc_tcp_running and _fc_tcp_thread is not None
+            and _fc_tcp_thread.is_alive() and _fc_tcp_target == target):
+        _log(None, "FC TCP client already running for %s:%s; skip duplicate" % target)
+        return
     stop_fc_tcp_client()
+    _fc_tcp_target = target
     _fc_tcp_running = True
+    _fc_tcp_gen += 1
+    my_gen = _fc_tcp_gen
 
     def loop():
         """TCP client 背景執行緒：連線飛控、讀取 MAVLink、送出要求封包並自動重連。"""
@@ -455,7 +490,7 @@ def start_fc_tcp_client(host, port):
         if controller is None:
             _log(None, "FC TCP client aborted: MAVLink server not started")
             return
-        while _fc_tcp_running:
+        while _fc_tcp_running and my_gen == _fc_tcp_gen:
             sock = None
             parser = StreamMavlinkParser(controller, "tcp:%s:%s" % (host, port))
             try:
@@ -463,7 +498,7 @@ def start_fc_tcp_client(host, port):
                 sock.settimeout(0.2)
                 _log(None, "FC TCP client connected %s:%s" % (host, port))
                 connected = True
-                while _fc_tcp_running:
+                while _fc_tcp_running and my_gen == _fc_tcp_gen:
                     with parser.lock:
                         tx = parser.take_tx()
                     if tx:
@@ -483,7 +518,8 @@ def start_fc_tcp_client(host, port):
                         sock.close()
                 except Exception:
                     pass
-            if _fc_tcp_running:
+            # 2 秒後重試連線（若已停止或已被新的 client 取代就不重試）
+            if _fc_tcp_running and my_gen == _fc_tcp_gen:
                 time.sleep(2.0)
 
     _fc_tcp_thread = threading.Thread(target=loop, daemon=True)
@@ -492,8 +528,9 @@ def start_fc_tcp_client(host, port):
 
 def stop_fc_tcp_client():
     """停止 TCP client 飛控連線執行緒。"""
-    global _fc_tcp_running
+    global _fc_tcp_running, _fc_tcp_gen
     _fc_tcp_running = False
+    _fc_tcp_gen += 1
 
 
 def usb_feed_hex(hexstr):

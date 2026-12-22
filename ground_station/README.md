@@ -96,3 +96,15 @@ Java Android 外殼 / 傳輸層
   → ocean_app/flight_controller.py 判定 armed / 高度 / 延遲
   → MavlinkEvents.onCaptureStart / onCaptureStop
   → CaptureAccessibilityService 開始 / 停止「相機拍照」
+
+## 不用 adb forward 的 Docker SITL 測試（Android 17 區域網路）
+
+- 手機與電腦連同一個 Wi-Fi；Docker SITL 已將 TCP 5760/5762 映射到主機 0.0.0.0。
+- Android 17 需要 `android.permission.ACCESS_LOCAL_NETWORK` 執行期權限（App 首次開啟會要求，已在 Manifest 宣告）。
+- 在手機 App 私有目錄放 `files/fc_tcp.txt`，內容為 `電腦區網IP:5762`（5762 給手機當第二連線，5760 留給電腦控制端）。
+- 手機 App 會用 TCP client 連上 SITL，收到 HEARTBEAT / GLOBAL_POSITION_INT 後：
+  - 心跳在線時保持螢幕常亮（WakeLock）
+  - armed 解鎖後依「起飛延遲」設定自動開 Samsung 原廠相機進入專業模式並拍照
+  - RTL 著陸（高度 <= 0.5m）或 disarm 後停止拍照
+  - 若延遲到了但拍照沒有啟動，watchdog 每 3 秒檢查並強制補啟動
+

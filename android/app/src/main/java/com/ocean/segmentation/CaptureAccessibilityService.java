@@ -51,6 +51,13 @@ public class CaptureAccessibilityService extends AccessibilityService {
     private static final int NOTIF_ERROR_ID = 1002;
     private static final long LOOP_TICK_MS = 200L;
     private static final long POLL_INTERVAL_MS = 400L;
+    // 螢幕 WakeLock 單次 timeout，狀態輪詢每 500ms 會刷新（飛控心跳或拍照中保持常亮）
+    private static final long WAKE_LOCK_TIMEOUT_MS = 15000L;
+    // 飛控 watchdog 重試間隔與拍照迴圈停滯判定
+    private static final long WATCHDOG_RETRY_MS = 3000L;
+    private static final long LOOP_STALL_MS = 4000L;
+    // 相機進入前景後先等待 UI 穩定再開始點「更多」/「專業」
+    private static final long CAMERA_UI_SETTLE_MS = 700L;
 
     // 目前執行中的服務實例，讓 MainActivity 可直接同步呼叫開始/停止，避免 startService 非同步造成狀態不同步
     private static volatile CaptureAccessibilityService instance;
@@ -86,6 +93,11 @@ public class CaptureAccessibilityService extends AccessibilityService {
     private long lastClickAt = 0;
     private long lastLaunchAttempt = 0;
     private long notCameraSince = 0;
+    // 相機首次在前景的時間、拍照狀態機最後一次執行時間、watchdog 上次強制啟動時間
+    private long cameraForegroundAt = 0;
+    private long lastLoopTickAt = 0;
+    private long lastWatchdogStartAt = 0;
+    private boolean wakeLockActive = false;
     private long lastRotationCheck = 0;
     private long lastPollAt = 0;
     private boolean pollInFlight = false;
@@ -135,14 +147,41 @@ public class CaptureAccessibilityService extends AccessibilityService {
     };
     private final Handler statusHandler = new Handler(Looper.getMainLooper());
     private final Runnable statusPublisher = new Runnable() {
-        // 定期回報 MAVLink 狀態並確認透明懸浮視窗存在。
+        // 定期回報 MAVLink 狀態、維持螢幕常亮、執行 watchdog 並確認透明懸浮視窗存在。
         @Override
         public void run() {
+            // 收到飛控心跳或正在拍照時保持螢幕常亮，避免長時間拍照時黑屏
+            boolean fcHeartbeat = PyBridge.isFcHeartbeatActive();
+            updateScreenWake(fcHeartbeat || running);
+            runCaptureWatchdog();
             publishMavlinkStatus();
             ensureOverlayIfPermitted();
             statusHandler.postDelayed(this, 500L);
         }
     };
+
+    // 飛控 watchdog：已解鎖且延遲已到但拍照沒有在跑、或拍照迴圈停滯時自動補救
+    private void runCaptureWatchdog() {
+        long now = SystemClock.uptimeMillis();
+        if (!running) {
+            if (PyBridge.isFcCaptureWatchdogNeeded()
+                    && !CaptureConfig.isStoppedByUser(this)
+                    && now - lastWatchdogStartAt >= WATCHDOG_RETRY_MS) {
+                lastWatchdogStartAt = now;
+                SessionLog.log(this,
+                        "WATCHDOG: FC capture expected but not running -> force start");
+                startCaptureFromTrigger("watchdog");
+            }
+            return;
+        }
+        // 拍照中但狀態機超過 4 秒沒有再執行（例如被例外中斷），重新排程避免卡死
+        if (lastLoopTickAt > 0 && now - lastLoopTickAt > LOOP_STALL_MS) {
+            SessionLog.log(this, "WATCHDOG: capture loop stalled "
+                    + (now - lastLoopTickAt) + "ms -> reschedule");
+            lastLoopTickAt = now;
+            scheduleLoop(0);
+        }
+    }
 
     // 建立 1x1 透明、不可觸控的懸浮視窗；有可見 window 可取得 Android BALS 背景啟動豁免
     private void ensureOverlayIfPermitted() {
@@ -283,21 +322,32 @@ public class CaptureAccessibilityService extends AccessibilityService {
             SessionLog.log(this, reason + " aborted: no all-files permission");
             return;
         }
-        wakeScreenForCapture();
+        updateScreenWake(true);
         SessionLog.log(this, "START triggered by " + reason);
         startCapture();
-        // 嘗試直接開啟原廠相機（若 MainActivity 在前台，背景啟動限制通常允許）
+        // 等螢幕真的亮起後才開啟原廠相機，避免剛亮屏就啟動相機造成 UI 還沒準備好
+        launchCameraWhenScreenReady(0);
+    }
+
+    // 等待螢幕進入互動狀態後（最多重試 20 次）開啟原廠相機，避免背景啟動時螢幕尚未亮起
+    private void launchCameraWhenScreenReady(final int attempt) {
         mainHandler.postDelayed(new Runnable() {
-            // 延遲後若相機未在前景則開啟原廠相機。
+            // 檢查螢幕是否已亮；未亮就延後重試，亮起且相機不在前景才開啟相機。
             @Override
             public void run() {
-                if (running && !CameraUiHelper.isCameraForeground(
-                        CaptureAccessibilityService.this)) {
-                    lastLaunchAttempt = SystemClock.uptimeMillis();
-                    launchCamera();
+                if (!running) return;
+                if (CameraUiHelper.isCameraForeground(CaptureAccessibilityService.this)) {
+                    return;
                 }
+                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                if (pm != null && !pm.isInteractive() && attempt < 20) {
+                    launchCameraWhenScreenReady(attempt + 1);
+                    return;
+                }
+                lastLaunchAttempt = SystemClock.uptimeMillis();
+                launchCamera();
             }
-        }, 600L);
+        }, attempt == 0 ? 800L : 400L);
     }
 
     // 把目前狀態交給 Python MAVLink server 回報地面站
@@ -353,6 +403,9 @@ public class CaptureAccessibilityService extends AccessibilityService {
         proStageAt = SystemClock.uptimeMillis();
         proRetry = 0;
         cameraForeground = false;
+        cameraForegroundAt = 0;
+        lastLoopTickAt = 0;
+        lastWatchdogStartAt = 0;
         wrongFormatCount = 0;
         sessionStartAt = SystemClock.uptimeMillis();
         lastSuccessAt = sessionStartAt;
@@ -391,7 +444,8 @@ public class CaptureAccessibilityService extends AccessibilityService {
         cameraForeground = false;
         PyBridge.setCaptureRunning(false);
         publishMavlinkStatus();
-        releaseScreenWakeLock();
+        // 若飛控心跳仍在線，依「收到心跳就常亮」規則保留螢幕；否則立刻釋放 WakeLock
+        updateScreenWake(PyBridge.isFcHeartbeatActive());
         mainHandler.removeCallbacksAndMessages(null);
         cancelOngoingNotification();
         if (wasRunning) {
@@ -447,19 +501,20 @@ public class CaptureAccessibilityService extends AccessibilityService {
         cameraForeground = false;
         PyBridge.setCaptureRunning(false);
         publishMavlinkStatus();
-        releaseScreenWakeLock();
+        // 飛控心跳仍在線時保持螢幕常亮，否則關閉 WakeLock
+        updateScreenWake(PyBridge.isFcHeartbeatActive());
         mainHandler.removeCallbacksAndMessages(null);
         cancelOngoingNotification();
         showErrorNotification(reason);
     }
 
-    // 收到開始拍照命令時若螢幕關閉，用 WakeLock 嘗試點亮螢幕（後續由原廠相機保持螢幕常亮）
+    // 維持或關閉螢幕常亮 WakeLock：飛控心跳在線或拍照中設為 true，逾時會自動釋放
     @SuppressWarnings("deprecation")
-    private void wakeScreenForCapture() {
+    private void updateScreenWake(boolean keepOn) {
         try {
             PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
             if (pm == null) return;
-            if (!pm.isInteractive()) {
+            if (keepOn) {
                 if (screenWakeLock == null) {
                     screenWakeLock = pm.newWakeLock(
                             PowerManager.SCREEN_BRIGHT_WAKE_LOCK
@@ -467,20 +522,33 @@ public class CaptureAccessibilityService extends AccessibilityService {
                             "OceanSeg:captureScreen");
                     screenWakeLock.setReferenceCounted(false);
                 }
-                screenWakeLock.acquire(60000L);
-                SessionLog.log(this, "wakeScreenForCapture requested");
+                // 狀態輪詢每 500ms 會重新 acquire 刷新 timeout，螢幕保持恆亮
+                screenWakeLock.acquire(WAKE_LOCK_TIMEOUT_MS);
+                if (!wakeLockActive) {
+                    wakeLockActive = true;
+                    SessionLog.log(this, "screen wake lock ON (FC heartbeat or capturing)");
+                }
+            } else {
+                if (screenWakeLock != null && screenWakeLock.isHeld()) {
+                    screenWakeLock.release();
+                }
+                if (wakeLockActive) {
+                    wakeLockActive = false;
+                    SessionLog.log(this, "screen wake lock OFF");
+                }
             }
         } catch (Exception e) {
-            SessionLog.log(this, "wakeScreenForCapture failed: " + e);
+            SessionLog.log(this, "updateScreenWake failed: " + e);
         }
     }
 
-    // 釋放喚醒螢幕的 WakeLock。
+    // 強制釋放螢幕 WakeLock（Service 銷毀時使用）。
     private void releaseScreenWakeLock() {
         try {
             if (screenWakeLock != null && screenWakeLock.isHeld()) {
                 screenWakeLock.release();
             }
+            wakeLockActive = false;
         } catch (Exception ignored) {
         }
     }
@@ -494,7 +562,14 @@ public class CaptureAccessibilityService extends AccessibilityService {
             @Override
             public void run() {
                 if (running && gen == generation) {
-                    loopStep();
+                    lastLoopTickAt = SystemClock.uptimeMillis();
+                    try {
+                        loopStep();
+                    } catch (Exception e) {
+                        SessionLog.log(CaptureAccessibilityService.this,
+                                "loopStep exception: " + e);
+                        scheduleLoop(500L);
+                    }
                 }
             }
         }, Math.max(0L, delayMs));
@@ -527,6 +602,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
         }
         if (root == null) {
             cameraForeground = false;
+            cameraForegroundAt = 0;
             scheduleLoop(LOOP_TICK_MS);
             return;
         }
@@ -534,12 +610,14 @@ public class CaptureAccessibilityService extends AccessibilityService {
         if (getPackageName().equals(pkg)) {
             // 使用者在看本 App（例如停止頁），暫停動作不搶相機
             cameraForeground = false;
+            cameraForegroundAt = 0;
             notCameraSince = 0;
             scheduleLoop(500L);
             return;
         }
         if (!CaptureConfig.CAMERA_PKG.equals(pkg)) {
             cameraForeground = false;
+            cameraForegroundAt = 0;
             if (notCameraSince == 0) notCameraSince = now;
             // 頁面不在相機滿 5 秒才重開；先完全關閉/殺掉原廠相機後台再重新開啟
             if (now - notCameraSince >= CaptureConfig.CAMERA_MISSING_CONFIRM_MS
@@ -555,6 +633,17 @@ public class CaptureAccessibilityService extends AccessibilityService {
         }
         cameraForeground = true;
         notCameraSince = 0;
+
+        // 相機剛進入前景時先等 UI 穩定，太早點「更多」可能點不到或還在轉場
+        if (cameraForegroundAt == 0) {
+            cameraForegroundAt = now;
+            scheduleLoop(300L);
+            return;
+        }
+        if (now - cameraForegroundAt < CAMERA_UI_SETTLE_MS) {
+            scheduleLoop(200L);
+            return;
+        }
 
         // 先依序點「更多」→「專業」，進入專業模式後才開始固定按快門
         if (!ensureProMode()) {
@@ -719,7 +808,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
             proStage = 0;
             proStageAt = SystemClock.uptimeMillis();
             proRetry = 0;
-            nextClickAt = SystemClock.uptimeMillis() + 1500L;
+            nextClickAt = SystemClock.uptimeMillis() + 2000L;
             return;
         }
         wrongFormatCount = 0;
@@ -755,7 +844,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
                 proStage = 2;
                 proStageAt = now;
                 proRetry = 0;
-                nextClickAt = now + 500L;
+                nextClickAt = now + 800L;
                 SessionLog.log(this, "pro mode already active -> ready");
                 return false;
             }
@@ -792,13 +881,13 @@ public class CaptureAccessibilityService extends AccessibilityService {
             return false;
         }
         if (proStage == 1) {
-            // 點更多後等選單出現，再點「專業」
-            if (now - proStageAt < 500L) return false;
+            // 點更多後等選單動畫展開（800ms），再點「專業」
+            if (now - proStageAt < 800L) return false;
             if (CameraUiHelper.isProModeActive(this)) {
                 proStage = 2;
                 proStageAt = now;
                 proRetry = 0;
-                nextClickAt = now + 600L;
+                nextClickAt = now + 1000L;
                 SessionLog.log(this, "pro mode: active after 更多 -> ready");
                 return false;
             }
@@ -812,7 +901,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
                     return false;
                 }
             }
-            if (now - proStageAt > 2500L) {
+            if (now - proStageAt > 3000L) {
                 proRetry++;
                 SessionLog.log(this, "pro mode: 專業 not found, retry 更多=" + proRetry
                         + " labels=" + CameraUiHelper.dumpVisibleLabels(this));
@@ -826,16 +915,17 @@ public class CaptureAccessibilityService extends AccessibilityService {
         }
         // proStage == 3：點完「專業」後驗證確實進入專業模式（有 ISO/快門/白平衡等手動控制項）
         if (proStage == 3) {
-            if (now - proStageAt < 700L) return false;
+            // 點「專業」後等相機切換模式與控制項載入（1200ms）再驗證
+            if (now - proStageAt < 1200L) return false;
             if (CameraUiHelper.isProModeActive(this)) {
                 proStage = 2;
                 proStageAt = now;
                 proRetry = 0;
-                nextClickAt = now + 800L;
+                nextClickAt = now + 1200L;
                 SessionLog.log(this, "pro mode: verified -> ready");
                 return false;
             }
-            if (now - proStageAt > 2500L) {
+            if (now - proStageAt > 3000L) {
                 proRetry++;
                 SessionLog.log(this, "pro mode: verify failed retry=" + proRetry
                         + " labels=" + CameraUiHelper.dumpVisibleLabels(this));
@@ -853,6 +943,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
     // 關掉相機背景程序再重開（只用 killBackgroundProcesses，不用 force-stop 重置相機設定）
     private void restartCameraFresh(boolean cameraWasForeground) {
         cameraForeground = false;
+        cameraForegroundAt = 0;
         proStage = 0;
         proStageAt = SystemClock.uptimeMillis();
         proRetry = 0;
@@ -898,6 +989,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
         try {
             // 重新開啟相機後需要重新點「更多」→「專業」
             cameraForeground = false;
+            cameraForegroundAt = 0;
             proStage = 0;
             proStageAt = SystemClock.uptimeMillis();
             proRetry = 0;

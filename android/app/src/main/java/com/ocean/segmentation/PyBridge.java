@@ -64,6 +64,28 @@ public final class PyBridge {
         }
     }
 
+    // 查詢飛控心跳/遙測是否仍在線（Python 回傳 true/false）。
+    public static boolean isFcHeartbeatActive() {
+        try {
+            return module("ocean_app.mavlink_bridge")
+                    .callAttr("fc_heartbeat_active").toBoolean();
+        } catch (Exception e) {
+            Log.e(TAG, "isFcHeartbeatActive failed", e);
+            return false;
+        }
+    }
+
+    // 查詢飛控是否已解鎖且延遲已到、需要 watchdog 確保正在拍照。
+    public static boolean isFcCaptureWatchdogNeeded() {
+        try {
+            return module("ocean_app.mavlink_bridge")
+                    .callAttr("fc_capture_watchdog_needed").toBoolean();
+        } catch (Exception e) {
+            Log.e(TAG, "isFcCaptureWatchdogNeeded failed", e);
+            return false;
+        }
+    }
+
     // ---------- 真飛控連線（TCP client / USB serial 共用 Python StreamMavlinkParser） ----------
 
     // 啟動 Python TCP client 連線真實飛控或 SITL。

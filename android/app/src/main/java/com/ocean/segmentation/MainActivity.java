@@ -72,6 +72,7 @@ public class MainActivity extends Activity {
     // 分類器輸出的「有物件」機率低於此值就視為純海
     private static final float GATE_OCEAN_THRESHOLD = 0.01f;
     private static final int REQ_CAMERA = 2;
+    private static final int REQ_LOCAL_NETWORK = 3;
 
     private TextView status;
     private ViewPager2 previewPager;
@@ -334,6 +335,14 @@ public class MainActivity extends Activity {
         });
 
         reloadHistory(true);
+
+        // Android 17 起連線到區域網路（SITL/地面站）需要 ACCESS_LOCAL_NETWORK 執行期權限
+        if (Build.VERSION.SDK_INT >= 37
+                && checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.ACCESS_LOCAL_NETWORK},
+                    REQ_LOCAL_NETWORK);
+        }
     }
 
     // 開啟圖片選擇器：優先用 Samsung 相簿（MediaStore），沒有才退回文件選擇器
@@ -766,6 +775,10 @@ public class MainActivity extends Activity {
             } else {
                 hintText.setText("需要相機權限才能自動拍照");
             }
+        } else if (requestCode == REQ_LOCAL_NETWORK) {
+            boolean granted = grantResults.length > 0
+                    && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            SessionLog.log(this, "ACCESS_LOCAL_NETWORK granted=" + granted);
         }
     }
 
