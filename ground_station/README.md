@@ -108,3 +108,21 @@ Java Android 外殼 / 傳輸層
   - RTL 著陸（高度 <= 0.5m）或 disarm 後停止拍照
   - 若延遲到了但拍照沒有啟動，watchdog 每 3 秒檢查並強制補啟動
 
+## 一鍵 Docker SITL 測試腳本
+
+在專案根目錄手動執行（會自動啟用/還原手機設定，測試後移除 fc_tcp.txt）：
+
+```powershell
+# 完整起飛流程（重啟 Docker SITL、等待 EKF、GUIDED、解鎖、起飛 3m、等待、RTL）
+.venv\Scripts\python.exe ground_station\docker_sitl_flight_test.py
+
+# 只解鎖電機不起飛（arm-only 模式）
+.venv\Scripts\python.exe ground_station\docker_sitl_flight_test.py --arm-only
+
+# SITL 已是乾淨狀態，不重啟 Docker；指定電腦 IP 與保持秒數
+.venv\Scripts\python.exe ground_station\docker_sitl_flight_test.py --no-reset --pc-ip 192.168.68.60 --hold 30
+```
+
+選項：`--alt` 起飛高度、`--phone-port` 手機連線埠（預設 5762）、`--device` 指定 adb 裝置、`--skip-phone` 不透過 adb 設定手機、`--keep-phone-config` 測試後保留手機設定。
+手機起飛延遲設定會自動讀取並把保持時間延長到「延遲 + 20 秒」。
+
