@@ -1,10 +1,54 @@
 # ocean-segmentation
 
-海洋場景的物件偵測專案：用 **YOLO11n-OBB（旋轉框）** 找出魚、船、鳥、漁網等物件，輸出貼合物件的旋轉框與類別分數。
+海洋場景物件偵測與手機自動拍照整合專案：
 
-旋轉框特別適合長條狀的漁網，不會像軸對齊矩形那樣框住大量空白。
+- 以 **YOLO11n-OBB（旋轉框）** 辨識海洋畫面中的魚、船、鳥、漁網與其他物件。
+- 訓練、資料處理、推論集中在 `pipeline/`。
+- Android App 以 NCNN 在手機本機推論，並整合 Samsung 原廠相機 50MP 專業模式自動拍照。
+- 透過 MAVLink（USB serial / Wi-Fi TCP）與真實飛控或 ArduPilot SITL 模擬飛控整合。
+- 地面站與模擬工具放在 `ground_station/`。
 
-## 類別
+---
+
+## 功能總覽
+
+### 影像處理與模型
+- 影片抽幀、影格去重、純海影格抽取。
+- LabelMe / X-AnyLabeling JSON 轉 YOLO-OBB 標籤。
+- 資料集切分、標籤檢查、YOLO-OBB 訓練與推論。
+- 純海分類器 MobileNetV3-Small 訓練與 NCNN FP16 匯出。
+- 推論快速篩選：先解碼小圖做純海分類，有物件才跑 1280 完整 OBB 推論。
+
+### Android App（`android/`）
+- 手動選擇圖片辨識，結果可左右滑動、雙指縮放、拖曳、雙擊放大。
+- Camera2 背景自動拍照（「自動拍照」按鈕）。
+- Samsung 原廠相機自動化（「相機拍照」按鈕）：
+  - 自動點「更多」→「專業」→ 驗證專業模式 → 定時按快門。
+  - 支援 50MP JPEG 與 RAW(DNG) 拍攝結果。
+  - 拍照前容量管理：本服務管理照片 > **190GiB** 或剩餘空間 < **5GiB** 時，隨機刪除舊照片。
+  - 拍照後 EXIF 方向正規化（DNG 不任意改寫 EXIF）。
+- 飛控整合：
+  - USB Host serial（原生 USB CDC 或 FTDI/CP2102/CH340 USB-to-UART）。
+  - TCP client（連 Docker SITL / 網路飛控）。
+  - 接收 `HEARTBEAT`、`GLOBAL_POSITION_INT`，判定解鎖/上鎖/降落。
+  - `armed=true` 解鎖電機即開始計時，經過「解鎖電機之後多久開始拍照」設定後自動拍照（可選 1 秒、10 秒、1/5/10/20/30 分鐘）。
+  - 實際飛過（高度曾達 1m）後降到 `<=0.5m`，或上鎖 `armed=false` 持續 1 秒，會停止拍照。
+  - 飛控 MAVLink 訊息超過 5 秒未收到會停止拍照。
+  - 飛控心跳在線或拍照中會持有 WakeLock 保持螢幕常亮。
+  - 拍照 watchdog：延遲已到但拍照未啟動時，每 3 秒檢查並強制補啟動。
+- 背景待命：
+  - 划掉 App 只停止拍照，保留無障礙服務與 MAVLink server。
+  - 透明 1×1 懸浮視窗取得 Android BALS 背景開相機豁免。
+  - `BootReceiver` 記錄開機事件；無障礙服務由系統於解鎖後自動重新綁定。
+
+### 地面站與模擬（`ground_station/`）
+- 電腦透過 adb forward 直接控制手機拍照開始/停止/查狀態。
+- 電腦模擬飛控送出 heartbeat/高度。
+- Docker ArduPilot SITL 一鍵測試腳本：不需 adb forward，手機透過 Wi-Fi 當 TCP client 連 SITL，完整模擬 EKF → GUIDED → 解鎖 → 起飛 → 盤旋 → RTL → 上鎖，自動驗證手機拍照。
+
+---
+
+## 物件類別
 
 | 索引 | 名稱 | 說明 |
 |---|---|---|
@@ -16,129 +60,215 @@
 
 `ocean` 與 `sky` 是背景，不產生框。
 
-## 目前模型
+## 目前模型與指標
 
-| 項目 | 數值 |
+| 項目 | 內容 |
 |---|---|
-| 模型 | YOLO11n-OBB |
-| 權重 | `pipeline\models\obb\best.pt`，約 5.4MB |
-| 參數 | 2.65M |
-| 訓練 | 253 train / 45 val、imgsz 1280、100 epochs |
-| 驗證 mAP50 | 0.65 |
-| fish / boat / net AP50 | 0.529 / **0.880** / **0.540** |
+| OBB 模型 | YOLO11n-OBB |
+| OBB 權重 | `pipeline/models/obb/best.pt`（約 5.4MB、2.65M 參數） |
+| OBB 訓練 | 253 train / 45 val、imgsz 1280、100 epochs |
+| OBB 驗證 | mAP50 約 0.65；AP50：fish 0.529 / boat 0.880 / net 0.540 |
+| 純海分類器 | MobileNetV3-Small，224×224，NCNN FP16 約 3MB |
+| 完整 OBB NCNN | `full_1280`（YOLO11n-OBB 1280×1280） |
+| 篩選門檻 | 分類器「有物件」機率 < 0.01 視為純海，不跑完整 OBB |
 
-> 旋轉框讓 net 的框更貼合；100 epochs 後 net AP50 為 0.540，仍低於舊的軸對齊偵測模型（0.706）。
-> 實務上可先加 `--class-thr net=0.35` 提高召回；要再更準需要更多 net 資料或 YOLO11s-OBB。
+> `net` 仍是較難學的類別，實務上推論可加 `--class-thr net=0.35` 提高召回；要再更準需要更多 `net` 資料或改用 YOLO11s-OBB。
 
-## 資料夾
+---
+
+## 專案架構
 
 ```
 ocean-segmentation/
-├─ pipeline/               圖片處理、標註、訓練與推論流程（程式＋資料＋模型＋輸出）
-│  ├─ src/
-│  │  ├─ config.py            類別、路徑、預設參數
-│  │  ├─ extract_frames.py    影片抽幀
-│  │  ├─ labelme_to_obb.py    LabelMe JSON → YOLO-OBB txt（9 欄）
-│  │  ├─ prepare_dataset.py   建立 OBB 資料集與 data.yaml
-│  │  ├─ check_data.py        OBB 標籤格式與類別統計
-│  │  ├─ train.py             訓練 YOLO-OBB
-│  │  └─ predict.py           OBB 推論、畫旋轉框、存 JSON
-│  ├─ data/
-│  │  ├─ videos/              原始影片
-│  │  ├─ frames_5sec/         抽出的影格（4K jpg）
-│  │  ├─ annotations/         LabelMe JSON
-│  │  ├─ labels_5sec_obb/     YOLO-OBB 標籤（txt）
-│  │  ├─ Inference_5sec/      推論用影格
-│  │  ├─ yolo_obb_dataset/    訓練用 images/labels + data.yaml
-│  │  └─ archive/             舊資料集與壓縮檔
-│  ├─ models/
-│  │  ├─ obb/best.pt          正式 OBB 權重
-│  │  ├─ legacy_yolo_detect/  舊軸對齊偵測權重（對照）
-│  │  └─ legacy_deeplab/      舊語意分割權重（對照）
-│  ├─ outputs_1/、outputs_all/ 推論結果
-│  └─ legacy/                 舊程式（deeplab / yolo_detect）
-├─ android/                Android App 專案（NCNN，Java + JNI + C++）
-├─ ground_station/         地面站控制與模擬飛控腳本
-├─ UserManual.md           完整操作流程
+├─ android/                Android App（Java 外殼 + Chaquopy Python 核心 + JNI NCNN）
+│  ├─ app/src/main/java/   Activity/Service/無障礙/USB serial/JNI 橋接
+│  ├─ app/src/main/python/ocean_app/
+│  │                       MAVLink、飛控判定、容量管理、設定（Python）
+│  ├─ app/src/main/cpp/    NCNN 推論 JNI（預處理、OBB 解碼、旋轉框 NMS）
+│  └─ app/src/main/assets/ 打包進 APK 的 NCNN 模型
+├─ pipeline/               圖片處理、標註、訓練、推論、資料與模型（本機資料不進 Git）
+│  ├─ src/                 訓練與推論程式
+│  ├─ data/                影片、影格、標註、資料集（gitignore）
+│  ├─ models/              權重與分類器模型（gitignore）
+│  ├─ outputs_1/           推論結果（gitignore）
+│  ├─ outputs_all/         推論結果（gitignore）
+│  └─ legacy/              舊版 DeepLab / 軸對齊 YOLO 程式（gitignore）
+├─ ground_station/         地面站控制、模擬飛控、Docker SITL 測試腳本
+├─ UserManual.md           完整操作手冊
+├─ requirements.txt        Python 套件需求
+└─ README.md               本文件
 ```
+
+> `.gitignore` 排除 `pipeline/data`、`pipeline/models`、`pipeline/outputs*`、`pipeline/legacy`、`.venv`、`build` 等本機大檔；GitHub 只保存程式碼與文件，資料與權重請自行備份。
+
+---
 
 ## 快速開始
 
+### 1. 準備 Python 環境
+
 ```powershell
-python pipeline\src\extract_frames.py
+.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+```
+
+若使用地面站或 Docker SITL 腳本，另需：
+
+```powershell
+pip install pymavlink
+```
+
+### 2. 影像處理與訓練流程（`pipeline/`）
+
+```powershell
+# 抽幀
+python pipeline\src\extract_frames.py --input pipeline\data\videos --out pipeline\data\frames_5sec --fps 0.2 --dedup 8
+
+# 純海影格（可選）
+python pipeline\src\extract_pure_ocean.py --all
+
+# 標註 JSON 轉 YOLO-OBB 標籤
 python pipeline\src\labelme_to_obb.py
+
+# 檢查標籤
 python pipeline\src\check_data.py
+
+# 建立資料集
 python pipeline\src\prepare_dataset.py
-python pipeline\src\train.py
+
+# 訓練 YOLO-OBB
+python pipeline\src\train.py --epochs 100 --imgsz 1280 --batch 4
+
+# 推論
 python pipeline\src\predict.py --checkpoint pipeline\models\obb\best.pt --dir pipeline\data\Inference_5sec --out pipeline\outputs --class-thr net=0.35
 ```
 
-> 快速篩選**預設開啟**：1/8 解碼 + 480 判斷；沒有物件就跳過，且不寫任何檔案。
-> 空圖約 28～32 ms/張；要全部走完整推論時加 `--no-prefilter`。
+細節、參數與資料夾說明見 [`pipeline/README.md`](pipeline/README.md)，完整操作步驟見 [`UserManual.md`](UserManual.md)。
 
-## Android 端（NCNN）
+### 3. Android App 建置與安裝
 
-把訓練好的 `pipeline\models\obb\best.pt` 轉成 NCNN 模型後，以 **Java + JNI + C++** 在手機本機執行，不需要連網或 Python。
-
-- 套件名稱：`com.ocean.segmentation`
-- 架構：`arm64-v8a`（實機）＋ `x86_64`（模擬器）
-- 模型：`ocean_gate_224`（MobileNetV3-Small 純海分類器，224×224，NCNN FP16 約 3MB）與 `full_1280`（YOLO11n-OBB 完整推論 1280×1280），放在 `android\app\src\main\assets\`
-- 推論流程：先解碼小圖跑分類器，有物件機率高於門檻才解 1280 圖跑完整 OBB 推論並畫旋轉框；分類器訓練/匯出程式見 `pipeline\src\train_ocean_classifier.py`、`pipeline\src\export_ocean_classifier.py`
-
-### 需求
-
+需求：
 - Android Studio（含 JBR）
-- Android SDK：platform 37、build-tools
+- Android SDK platform 37、build-tools
 - NDK `28.2.13676358`
 - CMake `3.22.1`
 - 本機 SDK 路徑寫在 `android\local.properties`
-
-### 建置與安裝
 
 ```powershell
 cd android
 .\gradlew.bat assembleDebug
 ```
 
-APK 產出位置：
-- 通用 APK（含 arm64-v8a + x86_64，內嵌 Chaquopy Python runtime）：`android\app\build\outputs\apk\debug\app-debug.apk`
+通用 APK（arm64-v8a + x86_64，內嵌 Chaquopy Python runtime）：
+
+```text
+android\app\build\outputs\apk\debug\app-debug.apk
+```
 
 ```powershell
 adb install -r android\app\build\outputs\apk\debug\app-debug.apk
 ```
 
-> 方案 A：Android Java 只保留 Activity/View、權限、AccessibilityService Android API、WakeLock、JNI NCNN 等外殼；
-> MAVLink server/parser、飛控起降判定、容量管理、設定讀寫已移至 `android/app/src/main/python/ocean_app/` 的 Python 模組，由 Chaquopy 執行。
+第一次使用「相機拍照」需手動開啟：
+- 無障礙服務：OceanSeg `CaptureAccessibilityService`
+- 所有檔案存取權
+- 顯示在其他應用程式上層（背景開啟原廠相機用）
+- Android 17 區域網路權限（Wi-Fi 連 SITL/地面站時）
+- 通知權限（顯示拍照狀態與錯誤）
 
-### 模擬器測試
+詳細架構、功能與限制見 [`android/README.md`](android/README.md)。
 
-1. 在 Android Studio Device Manager 建立 AVD（建議 API 37、x86_64、Google APIs）。
-2. 啟動模擬器後安裝上面的 APK。
-3. 推一張測試圖到模擬器：`adb push path\to\test.jpg /sdcard/Pictures/`
-4. 開啟 App → 點「選擇圖片」→ 選 `test.jpg`。
-5. 狀態列會顯示「篩選耗時 X ms，解碼耗時 X ms，推論耗時 X ms，畫框耗時 X ms，全部耗時 X ms，N個物件」，圖片上會疊加旋轉框與類別分數。
-6. 結果圖可雙指縮放（1x～8x）、單指拖曳平移、雙擊放大／還原。
-7. 右上角「拍照圖庫」可瀏覽自動拍照原圖（`auto_capture_image`），「辨識結果」可瀏覽／刪除已儲存結果（`seg_image`）；「設定」內有「自動辨識設定」與「自動拍照設定」；底部可選擇圖片或自動拍照。
+### 4. 地面站與飛控測試
 
-> 模擬器是軟體模擬，速度僅供功能驗證；Galaxy S24 Ultra 實機會明顯更快。
-> 模擬器與其系統映像不會被打包進 APK，不影響 APK 大小。
+```powershell
+# 直接透過 adb forward 控制手機
+adb forward tcp:5760 tcp:5760
+.venv\Scripts\python.exe ground_station\ground_station_camera_control.py start
+.venv\Scripts\python.exe ground_station\ground_station_camera_control.py status
+.venv\Scripts\python.exe ground_station\ground_station_camera_control.py stop
+```
 
-## 文件
+Docker SITL 一鍵測試（手機與電腦同 Wi-Fi）：
 
-- `UserManual.md`：從抽幀、標註、轉 OBB 標籤、訓練到推論的完整步驟
-- `程式導讀.md`：七個程式的用途與閱讀順序
+```powershell
+.venv\Scripts\python.exe ground_station\docker_sitl_flight_test.py
+.venv\Scripts\python.exe ground_station\docker_sitl_flight_test.py --arm-only
+```
 
-> `.gitignore` 排除了 `*.md`、資料、權重與 `pipeline\legacy\`，這些內容只留在本機。
+詳細說明、接線與選項見 [`ground_station/README.md`](ground_station/README.md)。
 
-┌───────────────────────┬────────────────┐
-│       原始尺寸        │ 完整推論用的圖 │
-├───────────────────────┼────────────────┤
-│ 3840×2160（4K 16:9）  │ 1920×1080      │
-├───────────────────────┼────────────────┤
-│ 4032×3024（12MP 4:3） │ 2016×1512      │
-├───────────────────────┼────────────────┤
-│ 8160×6120（50MP 4:3） │ 2040×1530      │
-└───────────────────────┴────────────────┘
+---
 
-- 有物件時：顯示的是上述完整推論尺寸的圖，上面疊加框線。
-- 0 個物件時：顯示的是快速篩選用的圖，約 480 長邊（4K 圖為 480×270）。
+## Android 端技術摘要
+
+- 套件名稱：`com.ocean.segmentation`
+- 架構：`arm64-v8a`（實機）＋ `x86_64`（模擬器）
+- 方案 A 分層：
+  - **Java 外殼**：Activity/View、權限、無障礙服務 API、WakeLock、USB Host、通知、JNI。
+  - **Python 核心（Chaquopy 17.2.0 / Python 3.12）**：MAVLink server/parser、飛控狀態機、容量管理、設定讀寫。
+  - **C++ NCNN JNI**：`nativeInit`、`nativeGate`（純海分類器）、`nativeDetect`（OBB 推論、旋轉框 NMS、JSON 輸出）。
+- 模型推論流程：
+  1. 將圖片縮成 224 做 MobileNetV3-Small 篩選。
+  2. 機率 < 0.01 視為純海，不跑完整模型。
+  3. 機率 ≥ 0.01 才解碼 1280 圖跑 YOLO-OBB，畫旋轉框。
+- 啟動不再做 GPU 暖機，第一次實際推論時才建立 Vulkan pipeline。
+- 推論設定：OBB 模型使用 Vulkan（裝置支援時），分類器留在 CPU；FP16 依 CPU 支援啟用。
+
+---
+
+## 飛控／相機整合摘要
+
+### 原廠相機 50MP 自動化
+1. 開啟 Samsung 原廠相機。
+2. 等待相機前景 UI 穩定（700ms）。
+3. 點「更多」→ 等 800ms → 點「專業」→ 等 1200ms 驗證專業模式（ISO/EV/快門/白平衡等控制項）。
+4. 依拍照間隔（1/2/3/5/10/30/60 秒）按快門。
+5. 用點擊時間 ±3 秒的檔名候選尋找 `.jpg`、`.jpeg` 或 `.dng` 新照片。
+6. 驗證 50MP 尺寸（8160×6120 等，40M～60M 像素），非 50MP 會刪除並嘗試重新進入專業模式，連續 3 次失敗才停止並顯示錯誤。
+7. 拍照前容量管理：
+   - 本服務追蹤的照片總量 > **190GiB** 或剩餘空間 < **5GiB** 時，從舊照片中排除最新 3 張與 30 秒內檔案後隨機刪除，最多嘗試 30 次。
+8. 若專業模式開啟 RAW，Samsung 會輸出約 130～200MB 的 DNG；App 支援 DNG 解析寬高並判定 50MP，但不會改寫 DNG 的 EXIF。
+
+### 飛控狀態機
+- 解鎖電機 `armed=true` 即開始計時（不要求高度）。
+- 延遲設定：「解鎖電機之後多久開始拍照」，選項 1 秒 / 10 秒 / 1 / 5 / 10 / 20 / 30 分鐘。
+- 延遲到後觸發自動開始拍照；`FlightController` 以 0.1 秒週期檢查。
+- 實際飛過（高度曾達 1m）後降到 `<=0.5m` 持續 1 秒，或 `armed=false` 持續 1 秒 → 停止拍照並等待下一次解鎖（需先 disarm 才接受新任務）。
+- 飛控訊息超過 5 秒未收到 → 若正在拍照會自動停止。
+- 飛控心跳在線時 WakeLock 保持螢幕常亮；拍照中也保持常亮。
+- Watchdog：飛控已解鎖且延遲已到、但拍照未啟動（且非手動停止），每 3 秒強制補啟動；拍照迴圈停滯超過 4 秒會重新排程。
+- 注意：目前手動按「相機拍照」後，若飛控解鎖再上鎖/落地，或手動開始時飛控心跳在線而後斷線 5 秒，飛控的停止事件也會停掉手動拍照（尚未區分 manual/FC 拍照來源）。
+
+### 飛控連線方式
+- **USB OTG serial**（真飛控）：
+  - 原生 USB CDC：插上後允許 Android USB 權限。
+  - 飛控 TELEM UART：需 USB-to-UART（FTDI/CP2102/CH340，3.3V 邏輯），TX↔RX、RX↔TX、GND↔GND，通常不接 VCC。
+  - 預設 baud 57600（SharedPreferences `fc_serial_baud`）。
+- **TCP client**（Docker SITL / 網路飛控）：
+  - `files/fc_tcp.txt` 寫入 `電腦IP:5762`，或 prefs `fc_tcp_host` / `fc_tcp_port`。
+  - Android 17 需 `ACCESS_LOCAL_NETWORK` 執行期權限。
+  - 手機與電腦同 Wi-Fi；Docker SITL 5760 留給控制端、5762 給手機第二連線。
+- **TCP server**（電腦地面站直接控制手機）：
+  - 手機監聽 `0.0.0.0:5760`，computer 可用 `adb forward tcp:5760 tcp:5760` 連線。
+  - 支援 `MAV_CMD_IMAGE_START_CAPTURE (2000)`、`MAV_CMD_IMAGE_STOP_CAPTURE (2001)`、自訂狀態查詢 `31000`，回覆 `STATUSTEXT: CAP RUN=.. PRO=.. CAM=.. N=.. ERR=..`。
+
+### 目前限制
+- **地面站 → 飛控 → 手機** 的轉發命令尚未完成：目前只有「地面站直接連手機 TCP 5760」會處理 `COMMAND_LONG`；USB/TCP 飛控 parser 目前只解析心跳/高度遙測，尚未解析從飛控轉發的拍照命令，也未在此路徑回覆 `COMMAND_ACK` / `STATUSTEXT`，手機也未定期送 HEARTBEAT 給飛控。
+- Samsung 原廠相機 UI 自動化依賴 One UI 的文字/控制項；系統相機 UI 改版可能需要調整 `CameraUiHelper`。
+- 真 50MP 只存在 Samsung 原廠相機專業模式；Android 標準 Camera2 API 在 S24 Ultra 上通常只到約 12.5MP。
+- 專業模式開啟 RAW 時單張 DNG 約 130～200MB；1 秒 1 張連續 15 分鐘約 135～180GB，容量、相機 RAW 處理速度與發熱都是限制，不保證 900 張全部入庫。
+- App 更新 APK 後，Android 可能讓無障礙服務綁定失效；若「相機拍照」有權限但無法自動操作，到無障礙設定關閉再開啟 OceanSeg 無障礙服務一次。
+- 背景開啟原廠相機需要「顯示在其他應用程式上層」權限（透明 1×1 overlay 取得 BALS 豁免）。
+- 第一次安裝仍需手動授予權限；重開機解鎖後系統會自動重新綁定無障礙服務，不需手動開 App 畫面；若被系統 force-stop 則需要重新開啟 App 或重開無障礙服務。
+
+---
+
+## 文件導覽
+
+- [`android/README.md`](android/README.md)：Android App 詳細架構、功能、權限、飛控整合與除錯
+- [`pipeline/README.md`](pipeline/README.md)：圖片處理、標註、訓練、推論與模型匯出詳細說明
+- [`ground_station/README.md`](ground_station/README.md)：地面站、模擬飛控、Docker SITL 測試與接線說明
+- [`UserManual.md`](UserManual.md)：從抽幀到 Android 部署與飛控操作的完整手冊
+- `android/app/src/main/python/ocean_app/`：Python 核心模組（MAVLink、飛控狀態機、容量管理、設定）
+- `android/app/src/main/java/com/ocean/segmentation/`：Android Java 外殼
+- `android/app/src/main/cpp/yolo_obb_jni.cpp`：NCNN JNI 推論與旋轉框 NMS

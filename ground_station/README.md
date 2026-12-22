@@ -1,128 +1,293 @@
-# ground_station：地面站／飛控 pymavlink 通訊
+# ground_station：地面站、模擬飛控與 Docker SITL 測試
 
-此資料夾專門放電腦端（地面站）與手機、之後與飛控透過 pymavlink 溝通的程式，不再把 MAVLink 測試腳本放在專案根目錄。
+此資料夾放電腦端（地面站 / 模擬飛控）與手機、飛控透過 MAVLink（pymavlink）溝通的程式。
 
-## 目前內容
+---
 
-- `ground_station_camera_control.py`：透過 USB ADB forward 的 MAVLink TCP 連線控制手機「相機拍照」開始 / 停止 / 查狀態。
-- `simulated_flight_controller.py`：電腦模擬飛控（HEARTBEAT / VFR_HUD / GLOBAL_POSITION_INT），模擬起飛 → 5m 飛行 → 降落，手機在解鎖電機後依延遲設定（預設 10 秒）自動開始拍照、降落或上鎖後停止。
+## 1. 內容一覽
 
-## 使用方式
+| 檔案 | 用途 |
+|---|---|
+| `ground_station_camera_control.py` | 透過 `adb forward tcp:5760 tcp:5760` 連手機 TCP server，直接控制手機「相機拍照」開始/停止/查狀態 |
+| `simulated_flight_controller.py` | 透過 TCP 5760 模擬飛控送 MAVLink `HEARTBEAT`、`VFR_HUD`、`GLOBAL_POSITION_INT`，模擬起飛→盤旋→降落→上鎖 |
+| `docker_sitl_flight_test.py` | 使用 Docker ArduPilot SITL 完整模擬真實飛控（Wi-Fi TCP client，不需 adb forward），並自動設定/清理手機 |
+| `README.md` | 本文件 |
 
-手機用 USB 連電腦並開啟 USB 偵錯，手機已開啟 OceanSeg 無障礙服務與所有檔案存取權：
-
+電腦端依賴：
 ```powershell
-adb forward tcp:5760 tcp:5760
-.\.venv\Scripts\python.exe ground_station\ground_station_camera_control.py start
-.\.venv\Scripts\python.exe ground_station\ground_station_camera_control.py status
-.\.venv\Scripts\python.exe ground_station\ground_station_camera_control.py stop
+pip install pymavlink
 ```
 
-連線資訊：
+---
 
-- 手機 MAVLink TCP port：`5760`（需先 `adb forward tcp:5760 tcp:5760`，USB 重插後要重跑）
-- 手機 system id：`1`，component id：`100`（MAV_COMP_ID_CAMERA）
-- 開始：`MAV_CMD_IMAGE_START_CAPTURE (2000)`
-- 停止：`MAV_CMD_IMAGE_STOP_CAPTURE (2001)`
-- 狀態查詢：自訂 command `31000`，手機以 `STATUSTEXT` 回覆：
-  `CAP RUN=1 PRO=2 CAM=1 N=12 ERR=0`
+## 2. MAVLink 協定與資料流
 
-## 之後飛控／地面站功能預計放這裡
+### 手機端身分
+- TCP server：手機監聽 `0.0.0.0:5760`
+- System ID：`1`，Component ID：`100`（`MAV_COMP_ID_CAMERA`）
+- 手機送出 `HEARTBEAT`（`MAV_TYPE_CAMERA=30`）與 `STATUSTEXT` 狀態
+- 支援 MAVLink v1/v2 封包解析
 
-- 與飛控連線（USB serial / UART / UDP）
-- 地面站指令橋接（地面站 → 飛控 → 手機）
-- 飛行狀態讀取（高度、速度、GPS）與條件觸發拍照
+### 命令
+| 用途 | MAVLink |
+|---|---|
+| 開始拍照 | `MAV_CMD_IMAGE_START_CAPTURE`（command `2000`） |
+| 停止拍照 | `MAV_CMD_IMAGE_STOP_CAPTURE`（command `2001`） |
+| 查狀態 | 自訂 command `31000` |
+| 回覆結果 | `COMMAND_ACK`（result=0 表示接受） |
+| 狀態回報 | `STATUSTEXT`：`CAP RUN=0/1 PRO=0..3 CAM=0/1 N=張數 ERR=0/1` |
 
-核心檔案如下：
+`target_component` 接受 `0`（廣播）或 `100`（手機相機）。
 
-Python MAVLink 核心
-
-- android/app/src/main/python/ocean_app/mavlink_bridge.py
-  - MAVLink v1/v2 封包解析與編碼
-  - MavlinkServer：手機 TCP 5760 server（電腦模擬飛控/地面站用）
-  - StreamMavlinkParser：USB serial 與 TCP client 共用的串流解析器
-  - 接收 HEARTBEAT、GLOBAL_POSITION_INT、COMMAND_LONG
-  - 判斷 armed、相對高度 relative_alt
-  - 收到飛控 heartbeat 後送 REQUEST_DATA_STREAM
-  - 回 HEARTBEAT、COMMAND_ACK、STATUSTEXT
-  - start_fc_tcp_client()：連 SITL / 網路飛控
-  - usb_feed_hex() / usb_take_tx_hex()：給 USB serial 的 bytes 進出口
-- android/app/src/main/python/ocean_app/flight_controller.py
-  - 飛控狀態機：
-    - armed=true 解鎖電機 → 開始飛行計時
-    - 經過「解鎖電機之後多久開始拍照」設定 → 自動開始拍照（armed 即開始計時，不看高度）
-    - armed=false 上鎖，或飛過後高度 ≤ 0.5m → 停止拍照
-    - 5 秒沒收到飛控 MAVLink 訊息 → 自動停止拍照
-  - 控制 onCaptureStart / onCaptureStop callback
-- android/app/src/main/python/ocean_app/settings.py
-  - 讀寫拍照間隔、解鎖電機後延遲、設定值，供飛行控制使用
-
-Java Android 外殼 / 傳輸層
-
-- android/app/src/main/java/com/ocean/segmentation/UsbSerialBridge.java
-  - USB OTG 接真飛控的 USB CDC / USB-to-UART 轉接器
-  - USB 權限請求、開啟序列埠（預設 baud 57600，可用 fc_serial_baud 設定）
-  - 讀取 bytes → 轉 hex → 交給 Python usb_feed_hex()
-  - Python 要送出的 TX bytes → 透過 USB 寫回飛控
-- android/app/src/main/java/com/ocean/segmentation/CaptureAccessibilityService.java
-  - 啟動 Python MAVLink server
-  - 啟動 UsbSerialBridge
-  - 設定 FC TCP client（模擬器自動 10.0.2.2:5760，或 files/fc_tcp.txt / fc_tcp_host prefs）
-  - 收到 Python 的 onCaptureStart / onCaptureStop 後控制拍照開始/停止
-  - 定期把目前狀態 publish 給 Python MAVLink server
-- android/app/src/main/java/com/ocean/segmentation/PyBridge.java
-  - Java → Python 的橋接方法：
-    - startMavlink / stopMavlink
-    - startFcTcpClient / stopFcTcpClient
-    - usbSerialFeedHex / usbSerialTakeTxHex
-    - publishMavlinkStatus / setCaptureRunning
-- android/app/src/main/java/com/ocean/segmentation/MavlinkEvents.java
-  - Python 飛控控制器回呼 Java 的介面：onCaptureStart(String reason)、onCaptureStop(String reason)
-- android/app/src/main/java/com/ocean/segmentation/CaptureConfig.java
-  - 設定常數與 Python settings 的薄代理（拍照間隔、起飛延遲等）
-
-測試 / 模擬工具（不是真飛控主路徑）
-
-- ground_station/ground_station_camera_control.py：電腦用 pymavlink 控制手機 start/stop/status
-- ground_station/simulated_flight_controller.py：電腦模擬飛控送 HEARTBEAT/高度
-- ground_station/README.md：使用說明與連線方式
-
-實際資料流
-
-真飛控 USB/UART
+### 真飛控路徑（目前）
+```text
+真飛控 USB / TELEM UART
   → UsbSerialBridge.java（USB Host serial 讀寫）
   → PyBridge.usbSerialFeedHex()
   → ocean_app/mavlink_bridge.py StreamMavlinkParser
   → ocean_app/flight_controller.py 判定 armed / 高度 / 延遲
   → MavlinkEvents.onCaptureStart / onCaptureStop
   → CaptureAccessibilityService 開始 / 停止「相機拍照」
-
-## 不用 adb forward 的 Docker SITL 測試（Android 17 區域網路）
-
-- 手機與電腦連同一個 Wi-Fi；Docker SITL 已將 TCP 5760/5762 映射到主機 0.0.0.0。
-- Android 17 需要 `android.permission.ACCESS_LOCAL_NETWORK` 執行期權限（App 首次開啟會要求，已在 Manifest 宣告）。
-- 在手機 App 私有目錄放 `files/fc_tcp.txt`，內容為 `電腦區網IP:5762`（5762 給手機當第二連線，5760 留給電腦控制端）。
-- 手機 App 會用 TCP client 連上 SITL，收到 HEARTBEAT / GLOBAL_POSITION_INT 後：
-  - 心跳在線時保持螢幕常亮（WakeLock）
-  - armed 解鎖後依「起飛延遲」設定自動開 Samsung 原廠相機進入專業模式並拍照
-  - RTL 著陸（高度 <= 0.5m）或 disarm 後停止拍照
-  - 若延遲到了但拍照沒有啟動，watchdog 每 3 秒檢查並強制補啟動
-
-## 一鍵 Docker SITL 測試腳本
-
-在專案根目錄手動執行（會自動啟用/還原手機設定，測試後移除 fc_tcp.txt）：
-
-```powershell
-# 完整起飛流程（重啟 Docker SITL、等待 EKF、GUIDED、解鎖、起飛 3m、等待、RTL）
-.venv\Scripts\python.exe ground_station\docker_sitl_flight_test.py
-
-# 只解鎖電機不起飛（arm-only 模式）
-.venv\Scripts\python.exe ground_station\docker_sitl_flight_test.py --arm-only
-
-# SITL 已是乾淨狀態，不重啟 Docker；指定電腦 IP 與保持秒數
-.venv\Scripts\python.exe ground_station\docker_sitl_flight_test.py --no-reset --pc-ip 192.168.68.60 --hold 30
 ```
 
-選項：`--alt` 起飛高度、`--phone-port` 手機連線埠（預設 5762）、`--device` 指定 adb 裝置、`--skip-phone` 不透過 adb 設定手機、`--keep-phone-config` 測試後保留手機設定。
-手機起飛延遲設定會自動讀取並把保持時間延長到「延遲 + 20 秒」。
+飛控規則：
+- `armed=true` 解鎖電機即開始計時，不要求高度。
+- 經過「解鎖電機之後多久開始拍照」設定（1 秒、10 秒、1/5/10/20/30 分鐘）後自動開始拍照。
+- 實際飛過（高度曾達 1m）後降到 `<=0.5m` 持續 1 秒，或 `armed=false` 上鎖持續 1 秒 → 停止拍照。
+- 飛控訊息超過 5 秒未收到 → 若正在拍照會停止。
+- 飛控心跳在線時手機保持螢幕常亮（WakeLock）。
+- 飛控 watchdog：延遲已到但拍照未啟動，每 3 秒強制補啟動（手動停止除外）。
 
+### 目前尚未完成：地面站 → 飛控 → 手機
+目前手機的 USB/TCP 飛控 parser（`StreamMavlinkParser`）只解析遙測：
+- 已支援：`HEARTBEAT`、`GLOBAL_POSITION_INT`（相對高度）、`VFR_HUD`（忽略 AMSL）
+- **尚未支援**：
+  - 解析從飛控轉發來的 `COMMAND_LONG`（2000/2001/31000）
+  - 透過 USB/TCP 回覆 `COMMAND_ACK` / `STATUSTEXT`
+  - 定期送手機 HEARTBEAT（camera component）給飛控
+  - 上游 `COMMAND_LONG` 在 `MavlinkServer`（電腦直接連手機 TCP 5760）已支援，但飛控路徑尚未共用
+
+因此目前可用的拍照控制路徑是：
+1. 電腦地面站直接連手機 TCP 5760（adb forward 或區網），用 `ground_station_camera_control.py`。
+2. 飛控解鎖自動觸發手機拍照（已實測 SITL）。
+3. 若要「地面站 → 飛控 → 手機」命令轉發，需再補 App parser/ACK/HEARTBEAT 與飛控端 routing 設定（見第 8 節）。
+
+---
+
+## 3. `ground_station_camera_control.py`：直接控制手機
+
+手機用 USB 連電腦、開啟 USB 偵錯，且手機已開啟 OceanSeg 無障礙服務與所有檔案存取權：
+
+```powershell
+adb forward tcp:5760 tcp:5760
+.venv\Scripts\python.exe ground_station\ground_station_camera_control.py start
+.venv\Scripts\python.exe ground_station\ground_station_camera_control.py status
+.venv\Scripts\python.exe ground_station\ground_station_camera_control.py stop
+```
+
+行為：
+- 連線 `tcp:127.0.0.1:5760`，使用 pymavlink。
+- `start`：送 `MAV_CMD_IMAGE_START_CAPTURE`，等 ACK 後等待狀態 `RUN=1 PRO=2 CAM=1` 與拍照張數增加。
+- `stop`：送 `MAV_CMD_IMAGE_STOP_CAPTURE`，等待 `RUN=0`。
+- `status`：送自訂 command 31000，等 `STATUSTEXT` 回覆。
+- 連線有重試與 EOF 處理（避免 pymavlink TCP EOF 無限列印）。
+
+注意：
+- `adb forward` 在 USB 重插或 adb 重啟後需重新執行。
+- 更新 APK 後若無法連線/操作，到無障礙設定關閉再開啟 OceanSeg 無障礙服務。
+
+---
+
+## 4. `simulated_flight_controller.py`：簡單模擬飛控
+
+模擬飛控透過 `tcp:127.0.0.1:5760` 連手機（手機需 adb forward 或區網）：
+
+```powershell
+adb forward tcp:5760 tcp:5760
+.venv\Scripts\python.exe ground_station\simulated_flight_controller.py
+```
+
+流程（常數可在檔案頂端調整）：
+- 地面等待 `GROUND_WAIT`
+- 起飛爬升 `TAKEOFF_RAMP` 到 `CRUISE_ALT_M`（5m）
+- 盤旋/飛行 `HOVER_SECONDS`
+- 下降 `LAND_RAMP` 並上鎖
+
+每個週期送出：
+- `HEARTBEAT`（sysid=1, compid=1, type=QUADROTOR, autopilot=ARDUPILOTMEGA, base_mode 含 armed flag）
+- `VFR_HUD`
+- `GLOBAL_POSITION_INT`（相對高度 `relative_alt`）
+
+適合快速測試手機的解鎖觸發、延遲拍照與降落停止，不需 Docker。
+
+---
+
+## 5. Docker SITL 一鍵測試（不需 adb forward）
+
+`docker_sitl_flight_test.py` 會用 Docker 裡真正的 ArduPilot SITL（Copter 4.5.7 容器）模擬飛控，手機透過 Wi-Fi TCP client 連上 SITL。
+
+### 前置條件
+1. 桌面專案的 Docker SITL 容器已存在並可重啟，常見容器名：
+   `allswell_embedded_interview-sitl-1`（可用 `--container` 修改）。
+2. Docker 容器埠映射到主機 0.0.0.0：
+   - `5760/tcp`：地面站/控制端用
+   - `5762/tcp`：給手機當第二連線
+3. 手機與電腦連同一個 Wi-Fi 區網。
+4. 手機已安裝 OceanSeg debug APK、開啟無障礙服務、所有檔案存取權。
+5. 電腦可執行 `adb`（已加入 Path 或 `ANDROID_HOME`）；腳本會用 adb 自動：
+   - 授予 `ACCESS_LOCAL_NETWORK` 與 `SYSTEM_ALERT_WINDOW` appop
+   - 寫入手機 App 私有目錄 `files/fc_tcp.txt` = `電腦區網IP:5762`
+   - 重新綁定無障礙服務讓 App 讀取設定
+   - 確認手機 logcat 出現 `FC TCP client connected ...`
+   - 測試結束移除 `fc_tcp.txt` 並還原原本無障礙設定
+
+### 執行
+```powershell
+# 完整起飛流程（預設重啟 Docker SITL）
+.venv\Scripts\python.exe ground_station\docker_sitl_flight_test.py
+
+# 只解鎖電機不起飛
+.venv\Scripts\python.exe ground_station\docker_sitl_flight_test.py --arm-only
+
+# 不重啟 Docker（SITL 已是乾淨狀態）
+.venv\Scripts\python.exe ground_station\docker_sitl_flight_test.py --no-reset
+
+# 自訂高度/保持秒數/電腦 IP
+.venv\Scripts\python.exe ground_station\docker_sitl_flight_test.py --alt 2 --hold 20 --pc-ip 192.168.68.60
+```
+
+### 選項
+| 參數 | 說明 |
+|---|---|
+| `--container` | Docker SITL 容器名稱 |
+| `--pc-ip` | 電腦區網 IP（預設自動偵測） |
+| `--phone-port` | 手機連線埠（預設 5762） |
+| `--device` | adb 裝置序號（多台裝置時指定） |
+| `--no-reset` | 不重啟 Docker 容器 |
+| `--arm-only` | 只解鎖電機、不起飛 |
+| `--alt` | 起飛高度（預設 3m） |
+| `--hold` | 解鎖/起飛後保持秒數（會自動延長到手機延遲+20秒） |
+| `--ekf-timeout` | 等待 EKF 收斂秒數（預設 120） |
+| `--skip-phone` | 不透過 adb 設定手機（自行手動設定 `fc_tcp.txt`） |
+| `--keep-phone-config` | 測試後保留手機設定 |
+
+### 完整測試流程
+1. 重啟 Docker SITL（可選）。
+2. adb 設定手機 `fc_tcp.txt` 並重啟無障礙服務。
+3. 電腦連 SITL `tcp:127.0.0.1:5760`。
+4. 等待手機出現 `FC TCP client connected <IP>:<port>`。
+5. 讀取手機 `takeoff_auto_start_delay_ms`，決定保持時間。
+6. 等 EKF READY → 切 GUIDED → 解鎖電機 → 起飛到 `--alt`。
+7. 期間每秒印出 SITL 高度與手機 `capture_log.txt` 新 log。
+8. 送出 RTL → 等待上鎖/著陸。
+9. 移除 `fc_tcp.txt`、還原無障礙設定，印出手機最後 log。
+
+### 實測結果範例
+已用 Galaxy S24 Ultra + Docker SITL 驗證：
+```text
+[PHONE] FC TCP client connected 192.168.68.60:5762
+[SITL] EKF READY
+[SITL] 模式 GUIDED 已生效
+[SITL] 解鎖成功 time=...
+[SITL] REACHED ... @ ...
+[PHONE] FC takeoff delay elapsed -> auto start capture
+[PHONE] START capture loop interval=1000ms / 5000ms
+[PHONE] pro mode: clicked 更多 ...
+[PHONE] pro mode: clicked 專業 ...
+[PHONE] pro mode: verified -> ready
+[PHONE] click #1 expected=YYYYMMDD_HHMMSS pending=1
+[PHONE] capture OK #... path=...dng size=... dims=8160x6120 elapsed=...ms
+[PHONE] FC landed/disarmed -> stop capture
+[PHONE] MAVLink/FC stop command: FC landed
+[PHONE] STOP capture loop reason=FC landed
+```
+
+---
+
+## 6. 真飛控 USB／Type-C 連接建議
+
+### 方式 A：飛控原生 USB CDC（Type-C 對 Type-C）
+- 手機需進入 USB Host（OTG）模式；線材需支援資料。
+- App 的 `UsbSerialProber.getDefaultProber()` 含 CDC ACM probe，也支援 FTDI、CP2102、CH340。
+- 第一次插上需允許 Android USB 權限對話框。
+- 飛控若提供原生 USB CDC MAVLink，通常 baud 115200（但 USB CDC 可能忽略 baud）；App 預設 `fc_serial_baud=57600`，必要時改 prefs。
+- 插上後看 log：
+  ```text
+  USB serial permission granted=true
+  USB serial connected vid=xxxx pid=xxxx baud=...
+  usb-serial FC heartbeat received type=2 armed=False
+  ```
+
+### 方式 B：飛控 TELEM UART + USB-to-UART（3.3V）
+- 晶片：FTDI、CP2102、CH340 等。
+- 接線：
+  | 飛控 TELEM | USB-to-UART |
+  |---|---|
+  | TX | RX |
+  | RX | TX |
+  | GND | GND |
+  | 5V/VCC | 通常不接（避免與手機 USB 5V 衝突） |
+- 飛控參數（ArduPilot 範例）：
+  - `SERIAL1_PROTOCOL = 2`（MAVLink2）
+  - `SERIAL1_BAUD = 57`（57600）或 `115`（115200）
+- App 預設 baud 57600；需與飛控一致。
+- USB 模組需 3.3V 邏輯，不要使用 RS232 ±12V 版本。
+
+### 同時充電
+- 手機只有一個 USB-C 埠；若要用 Type-C 同時接飛控與充電，需「支援 OTG + 充電」的 Hub/轉接器，且先在地面確認「充電中」與「MAVLink 心跳」同時成立。
+- 不建議普通被動 Y 分線器：可能無法進入 OTG、充電與資料衝突、或 5V 互相反灌。
+- 充電端建議接獨立 5V 2A～3A BEC / 行動電源 / 充電器，不要從飛控 TELEM 的 5V 小電流腳取電。
+- 最簡單、電源風險最低：USB-C 只做 OTG 通訊，手機用無線充電盤充電（S24 Ultra 支援）。
+
+---
+
+## 7. 手機端相關設定
+
+- App 私有檔案：`/data/data/com.ocean.segmentation/files/fc_tcp.txt`
+  - 內容 `host:port` 或 `host`
+- SharedPreferences：`auto_capture_50mp_prefs`
+  - `fc_serial_baud`：USB serial baud（預設 57600）
+  - `fc_tcp_host`、`fc_tcp_port`：TCP client 位址（若無 `fc_tcp.txt` 才會讀）
+  - `takeoff_auto_start_delay_ms`：解鎖後延遲（1 秒=1000、10 秒=10000、1 分鐘=60000…）
+  - `interval_ms`：拍照間隔
+- 手動寫入 SITL 設定範例（debug APK）：
+  ```powershell
+  adb shell "run-as com.ocean.segmentation sh -c 'mkdir -p files; echo 192.168.68.60:5762 > files/fc_tcp.txt'"
+  ```
+  寫完要重啟無障礙服務才會重新讀取；測試完記得刪除：
+  ```powershell
+  adb shell "run-as com.ocean.segmentation sh -c 'rm -f files/fc_tcp.txt'"
+  ```
+
+---
+
+## 8. 後續待完成（GCS → 飛控 → 手機）
+
+若要由地面站遠端發送拍照命令，經飛控再轉給手機，還缺：
+1. `StreamMavlinkParser` 解析來自飛控的 `COMMAND_LONG`（2000/2001/31000）
+2. 透過 USB/TCP TX queue 回 `COMMAND_ACK`、`STATUSTEXT`，並定期送手機 HEARTBEAT（camera component）
+3. 共用 `MavlinkServer` 與 `StreamMavlinkParser` 的命令處理邏輯，避免兩套行為不一致
+4. 手機端 SYSID/COMPID 身分設計（例如 sysid=1、compid=100）
+5. 地面站腳本改連飛控並指定 target component，接收 ACK/STATUSTEXT
+6. 飛控韌體 MAVLink routing 確認（ArduPilot 是否自動將指定 component 的命令與 ACK 在 GCS 埠與手機 TELEM 埠間轉發；若沒有需 FC Lua/router 設定）
+7. 遠端 START/STOP 與自動延遲/watchdog/手動停止的優先順序定義
+
+---
+
+## 9. 常見問題
+
+| 現象 | 可能原因 / 處理 |
+|---|---|
+| `adb: command not found` | 將 `D:\Android\Sdk\platform-tools` 加入 Path 並重開終端 |
+| `FC TCP client exception: timed out` | 手機未授予 Android 17 `ACCESS_LOCAL_NETWORK`、電腦防火牆阻擋、或 IP/埠錯 |
+| `MAVLink Python server failed: Address already in use` | 服務重複啟動或舊程序佔用 5760；重開無障礙服務/重裝 APK |
+| 手機沒收到飛控 | 檢查 `takeoff_auto_start_delay_ms`、飛控 `SERIALx_PROTOCOL/BAUD`、USB 權限、`fc_tcp.txt` 是否寫入且重啟服務 |
+| 有權限但相機不自動操作 | APK 更新後無障礙服務可能失效，到設定關閉再開啟 OceanSeg 無障礙服務 |
+| 背景開相機被攔截 | 允許「顯示在其他應用程式上層」 |
+| 拍照沒有成功張數 | 看 `capture_log.txt` 是否有 `shutter click failed`、`pending click expired`、`photo not 50MP`、`FATAL STOP` |
+
+相關文件：
+- 根目錄 [`README.md`](../README.md)
+- [`android/README.md`](../android/README.md)
+- [`pipeline/README.md`](../pipeline/README.md)
+- [`UserManual.md`](../UserManual.md)

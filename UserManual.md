@@ -1,56 +1,61 @@
-# 操作手冊（YOLO-OBB 主線）
+# 操作手冊（OceanSeg / YOLO-OBB / 原廠相機 50MP 自動拍照）
 
-> 終端機要看到最前面有 `(.venv)`。如果沒有，先跑 `.\.venv\Scripts\Activate.ps1`。
+> 終端機若看不到 `(.venv)`，先執行 `.\.venv\Scripts\Activate.ps1`。
+> 本手冊依目前版本（Java + Chaquopy Python + NCNN、原廠相機自動化、MAVLink 飛控整合）編寫。
 
 ---
 
-## 資料夾
+## 一、資料夾與檔案
 
-| 資料夾 | 放什麼 |
+| 路徑 | 說明 |
 |---|---|
 | `pipeline\data\videos\` | 原始影片 |
 | `pipeline\data\frames_5sec\` | 抽出的影格（jpg） |
-| `pipeline\data\annotations\` | LabelMe / X-AnyLabeling 的 JSON |
-| `pipeline\data\labels_5sec_obb\` | 轉出的 YOLO-OBB 標籤（txt） |
+| `pipeline\data\annotations\` | LabelMe / X-AnyLabeling JSON |
+| `pipeline\data\labels_5sec_obb\` | YOLO-OBB 標籤（txt） |
 | `pipeline\data\Inference_5sec\` | 要推論的影格 |
 | `pipeline\data\yolo_obb_dataset\` | 訓練用 images/labels + data.yaml |
-| `pipeline\models\obb\best.pt` | YOLO-OBB 正式權重 |
+| `pipeline\data\val_5sec.txt` | train/val 切分清單 |
+| `pipeline\models\obb\best.pt` | YOLO-OBB正式權重 |
 | `pipeline\models\classifier\` | 純海分類器權重（MobileNetV3-Small）與評估結果 |
-| `android\` | Android App 專案（NCNN、Java + JNI + C++） |
+| `pipeline\src\` | 抽幀、轉標籤、檢查、訓練、推論、分類器程式 |
+| `android\` | Android App 專案（NCNN、Java + JNI + C++ + Chaquopy Python） |
+| `ground_station\` | 地面站、模擬飛控、Docker SITL 測試腳本 |
+
+> `pipeline\data`、`pipeline\models`、`pipeline\outputs*`、`pipeline\legacy` 被 `.gitignore` 排除，只留本機。
 
 ---
 
-## 第 1 步：抽幀
+## 二、影像資料與 YOLO-OBB 訓練流程
+
+### 第 1 步：抽幀
 
 ```powershell
 python pipeline\src\extract_frames.py --input pipeline\data\videos --out pipeline\data\frames_5sec --fps 0.2 --dedup 8
 ```
 
-`--fps 0.2` 約每 5 秒一張；`--dedup` 越大越嚴格，留下的影格越少。
+- `--fps 0.2` 約每 5 秒一張。
+- `--dedup` 越大越嚴格，留下的影格越少。
 
-### 補抽純海影格（給分類器用）
-
-已人工確認的純海時間區段可一次抽出並建立空的 LabelMe JSON（`shapes=[]`）：
+#### 補抽純海影格（給分類器用）
 
 ```powershell
 python pipeline\src\extract_pure_ocean.py --all
 ```
 
-也可以指定單一影片區段：
+或指定單一影片區段：
 
 ```powershell
 python pipeline\src\extract_pure_ocean.py --video pipeline\data\videos\某影片.mp4 --start 45.0 --end 51.5 --interval 0.25
 ```
 
-抽完要重跑第 3 步 `labelme_to_obb.py`，讓新增的純海圖也產生空標籤 txt。
+抽完要重跑第 3 步 `labelme_to_obb.py`，讓純海圖也產生空標籤 txt。
 
----
-
-## 第 2 步：標註
+### 第 2 步：標註
 
 用 X-AnyLabeling 開啟 `pipeline\data\frames_5sec`，在物件上點一下讓 SAM 畫輪廓，存成同名 `.json`。
 
-**只標這五類**：
+只標這五類：
 
 | 標籤 | 類別 |
 |---|---|
@@ -60,63 +65,53 @@ python pipeline\src\extract_pure_ocean.py --video pipeline\data\videos\某影片
 | `net` | 漁網 |
 | `other` | 其他非海洋物件 |
 
-- `ocean`、`sky` 是背景，**不用標**
-- 不確定 → `ignore`
-- 標籤名稱必須完全使用上表；其他名稱會被忽略
+- `ocean`、`sky` 是背景，不用標。
+- 不確定 → `ignore`。
+- 標籤名稱必須完全使用上表，其他名稱會被忽略。
+- 把 `.json` 放到 `pipeline\data\annotations\`。
 
-把 `.json` 放到 `pipeline\data\annotations\`。
-
----
-
-## 第 3 步：JSON → YOLO-OBB 標籤
+### 第 3 步：JSON → YOLO-OBB 標籤
 
 ```powershell
 python pipeline\src\labelme_to_obb.py
 ```
 
-- 讀 `pipeline\data\annotations\`，輸出 `pipeline\data\labels_5sec_obb\`
-- 多邊形會用最小外接旋轉矩形轉成 **4 個角點**
-- ocean / sky / ignore 會跳過；未知標籤會印出警告
-- 純海圖（`shapes=[]`）會輸出空標籤檔，代表沒有物件（分類器的 ocean 類別）
+- 讀 `pipeline\data\annotations\`，圖片尺寸讀 `pipeline\data\frames_5sec\`，輸出到 `pipeline\data\labels_5sec_obb\`。
+- 多邊形使用 `minAreaRect` 轉成 4 個角點。
+- `ocean` / `sky` / `ignore` 會跳過；未知標籤會警告。
+- 純海圖（`shapes=[]`）輸出空標籤檔，代表 ocean。
 
 OBB 標籤每行 9 個數字：
 
-```
+```text
 3 0.10 0.20 0.80 0.22 0.79 0.24 0.09 0.22
 ```
 
-`3` 是 class（net），後面是四個角點的 x,y（0～1）。
+`3` 是 class（net），後面是四個角點 x,y（0～1）。
 
----
-
-## 第 4 步：檢查標籤
+### 第 4 步：檢查標籤
 
 ```powershell
 python pipeline\src\check_data.py
 ```
 
 確認：
-
 - 缺少標籤檔 = 0
-- 無效標籤行 = 0（每行必須 9 欄、座標 0～1、四點有面積）
+- 無效標籤行 = 0（每行 9 欄、座標 0～1、四點有面積）
 - 每個類別的旋轉框數不是 0
 
----
-
-## 第 5 步：建立 OBB 資料集
+### 第 5 步：建立 OBB 資料集
 
 ```powershell
 python pipeline\src\prepare_dataset.py
 ```
 
-- 依 `pipeline\data\val_5sec.txt` 切 train / val
-- 用硬連結建立 `pipeline\data\yolo_obb_dataset\images\{train,val}`
-- 複製標籤到 `labels\{train,val}`
-- 產生 `data.yaml`
+- 依 `pipeline\data\val_5sec.txt` 切 train / val。
+- 用硬連結建立 `pipeline\data\yolo_obb_dataset\images\{train,val}`。
+- 複製標籤到 `pipeline\data\yolo_obb_dataset\labels\{train,val}`。
+- 產生 `data.yaml`。
 
----
-
-## 第 6 步：訓練
+### 第 6 步：訓練
 
 ```powershell
 python pipeline\src\train.py
@@ -129,33 +124,27 @@ python pipeline\src\train.py --epochs 50 --imgsz 1280 --batch 4
 python pipeline\src\train.py --epochs 100 --imgsz 1280 --batch 4
 ```
 
-- 預設用 `pipeline\models\obb\yolo11n-obb.pt` 當基礎權重
-- 訓練輸出在 `pipeline\models\obb\runs\train`
-- 結束後最佳權重會複製到 `pipeline\models\obb\best.pt`
-- 測試時加 `--no-copy`，避免覆蓋正式權重
+- 預設用 `pipeline\models\obb\yolo11n-obb.pt` 當基礎權重。
+- 訓練輸出在 `pipeline\models\obb\runs\train`。
+- 結束後最佳權重會複製到 `pipeline\models\obb\best.pt`。
+- 測試時加 `--no-copy`，避免覆蓋正式權重。
 
-目前 100 epochs 的結果：mAP50 0.65；boat 0.880、fish 0.529、net 0.540。
-net 仍比舊的軸對齊偵測模型難學，建議增加 net 樣本或改用 YOLO11s-OBB。
+目前 100 epochs 結果：mAP50 約 0.65；boat 0.880、fish 0.529、net 0.540。
+net 仍比舊軸對齊模型難學，建議增加 net 樣本、加 `--class-thr net=0.35`，或改用 YOLO11s-OBB。
 
----
-
-## 第 7 步：推論
-
-單張：
+### 第 7 步：推論
 
 ```powershell
+# 單張
 python pipeline\src\predict.py --checkpoint pipeline\models\obb\best.pt --image pipeline\data\frames_5sec\clip01_001.jpg --out pipeline\outputs
-```
 
-整個資料夾：
-
-```powershell
+# 整個資料夾
 python pipeline\src\predict.py --checkpoint pipeline\models\obb\best.pt --dir pipeline\data\Inference_5sec --out pipeline\outputs
 
 python pipeline\src\predict.py --checkpoint pipeline\models\obb\best.pt --dir pipeline\data\frames_5sec --out pipeline\outputs_all
 ```
 
-net 容易低於 0.5，建議單獨放寬：
+net 容易低於 0.5，可單獨放寬：
 
 ```powershell
 python pipeline\src\predict.py --checkpoint pipeline\models\obb\best.pt --dir pipeline\data\Inference_5sec --out pipeline\outputs --conf 0.5 --class-thr net=0.35
@@ -181,55 +170,35 @@ python pipeline\src\predict.py --checkpoint pipeline\models\obb\best.pt --dir pi
 python pipeline\src\predict.py --checkpoint pipeline\models\obb\best.pt --dir pipeline\data\Inference_5sec --out pipeline\outputs --class-thr net=0.35 --prefilter
 ```
 
-- 沒有物件 → 跳過完整 1280 推論，**不寫任何檔案（連 JSON 都沒有）**
-- 有物件 → 才讀原圖跑完整推論
-- **0 物件不生成 overlay、也不寫 JSON**；`--out` 資料夾不會自動清除舊檔，重跑前請先刪除或換新資料夾
-- 實測 45 張驗證：**0 張有物件卻被跳過**，篩選約 28～32 ms/張
-- 螢幕上會標示 `（快速篩選）`
-- 想全部走完整推論：加 `--no-prefilter`
-- 想更保守：`--prefilter-reduce 4 --prefilter-imgsz 640 --prefilter-conf 0.005`
-- `--prefilter-reduce` 只支援 1/2、1/4、1/8；沒有 1/12。`reduce 8 + imgsz 480` 的模型輸入寬度已經是 480，不需要再設 12。
-
-執行結束會分開顯示：
-
-```
-快速篩選（0 物件）：X 張，平均 28.0 ms/張
-完整推論（含篩選）：Y 張，平均 160.0 ms/張
-```
-
-空圖只計入快速篩選的時間，不會把完整推論與存圖算進去。
+- 沒有物件 → 跳過完整 1280 推論，**不寫任何檔案（連 JSON 都沒有）**。
+- 有物件 → 才讀原圖跑完整推論。
+- `--out` 資料夾不會自動清除舊檔，重跑前請先刪除或換新資料夾。
+- 實測 45 張驗證：0 張有物件卻被跳過；篩選約 28～32 ms/張。
+- 想全部走完整推論：加 `--no-prefilter`。
+- `--prefilter-reduce` 只支援 1/2、1/4、1/8。
 
 **輸出**：
-
 - `*_overlay.jpg`：旋轉框 + 類別色圓角標籤 + 黑色文字
-- `*.json`：每個物件的 `polygon`（四點）、`box`（外接矩形）、類別、分數、`infer_seconds`
+- `*.json`：每個物件的 `polygon`（四點）、外接矩形、類別、分數、`infer_seconds`
 
 `infer_seconds` 是從讀圖、推論、畫框到輸出圖片的總時間（不含模型載入與熱機）。
+不給 `--out` 就只印結果，不建立任何資料夾。
 
-> 不給 `--out` 就只印結果，不會建立任何資料夾；需要存檔時再指定 `--out`。
+#### 推論評估（Precision）
 
-執行時每張顯示用時，最後印總計與平均。
+預設會讀 `pipeline\data\annotations\` 裡同檔名的 LabelMe JSON 當答案，在最後印出框 Precision：
 
-### 推論評估（Precision）
-
-預設會讀 `pipeline\data\annotations\` 裡同檔名的 LabelMe JSON 當答案，在最後印出：
-
-```
-框 Precision（預測框中心落在真值框內算命中、不看類別，以最終畫出的框為準）：
-  Precision = TP / (TP + FP) = ...
-```
-
-- 真值框：LabelMe 多邊形轉成 `minAreaRect` 最小外接旋轉框，忽略 ocean / sky / ignore
-- 命中條件：最終畫出的預測框中心點落在任何一個真值旋轉框內（不限一對一、不看類別）
-- 評估用的是最後畫出來的框，所以會受 `--conf`、`--class-thr`、`--iou`（NMS）與快速篩選影響
-- `--annotations`：標註資料夾，預設 `pipeline\data\annotations`；給 `""` 可關閉評估
-- `--iou`：NMS IoU 門檻（預設 0.5，所有類別共用，使用旋轉四邊形實際重疊 IoU）
+- 真值框：LabelMe 多邊形轉成 `minAreaRect` 最小外接旋轉框，忽略 ocean / sky / ignore。
+- 命中條件：最終畫出的預測框中心點落在任何一個真值旋轉框內（不限一對一、不看類別）。
+- 評估會受 `--conf`、`--class-thr`、`--iou` 與快速篩選影響。
+- `--annotations` 預設 `pipeline\data\annotations`；給 `""` 可關閉評估。
+- `--iou` 預設 0.5，使用旋轉四邊形實際重疊 IoU。
 
 ---
 
-## 純海分類器（MobileNetV3-Small）
+## 三、純海分類器（MobileNetV3-Small）
 
-Android 端已改用分類器做第一道篩選：先判斷整張圖是不是純海，有物件才送 YOLO-OBB 畫框。
+Android 端第一道篩選：先判斷整張圖是不是純海，有物件才送 YOLO-OBB 畫框。
 
 ### 訓練
 
@@ -237,13 +206,11 @@ Android 端已改用分類器做第一道篩選：先判斷整張圖是不是純
 python pipeline\src\train_ocean_classifier.py --deploy --epochs 30 --lr 0.0002
 ```
 
-- 資料：`pipeline\data\frames_5sec` + `pipeline\data\labels_5sec_obb`（空標籤 = 純海 ocean，有框 = object）
-- 前處理：整張圖等比縮到 224 長邊、灰 114 padding 成 224×224、ImageNet 正規化
-- 訓練時做顏色/亮度/對比/gamma/翻轉/模擬水面陽光反射等增強
-- `--deploy`：把所有已知純海時間窗都納入訓練（每個時間窗抽 25% 當 val）；不加這個參數則依 `OCEAN_WINDOWS` 保留未見過的時間窗做 test
-- 輸出：`pipeline\models\classifier\mobilenetv3_small_ocean.pt`、`metrics.json`
-
-目前純海場景資料仍有限（6 段短時間窗），準確率待之後補更多真實純海影片／照片再加強。
+- 資料：`pipeline\data\frames_5sec` + `pipeline\data\labels_5sec_obb`（空標籤 = 純海 ocean，有框 = object）。
+- 前處理：整張圖等比縮到 224 長邊、灰 114 padding 成 224×224、ImageNet 正規化。
+- 訓練時做顏色/亮度/對比/gamma/翻轉/模擬水面陽光反射等增強。
+- `--deploy`：把所有已知純海時間窗都納入訓練（每個時間窗抽 25% 當 val）；不加則依 `OCEAN_WINDOWS` 保留未見過時間窗做 test。
+- 輸出：`pipeline\models\classifier\mobilenetv3_small_ocean.pt`、`metrics.json`。
 
 ### 匯出成 NCNN 並放進 Android
 
@@ -255,33 +222,18 @@ python pipeline\src\export_ocean_classifier.py --copy-to-android
 
 ---
 
-## 模型與速度
+## 四、Android App 部署與操作
 
-| 項目 | 數值 |
-|---|---|
-| 模型 | YOLO11n-OBB |
-| 權重 | 約 5.4MB |
-| 參數 | 2.65M |
-| 4K 推論 | 約 100～160 ms/張（含讀圖與輸出） |
-| 驗證 mAP50 | 0.65 |
-
----
-
-## 手機部署（Android，NCNN）
-
-Android 專案在 `android\`，套件名稱 `com.ocean.segmentation`，用 NCNN 在手機 CPU 上推論（不是 TFLite）。
-
-### 模型
-
-- `assets\ocean_gate_224\`：MobileNetV3-Small 純海分類器（NCNN FP16，約 3MB）
-- `assets\full_1280\`：YOLO11n-OBB 完整推論模型（1280 輸入）
-- 舊的 `gate_480` OBB 篩選已移除
-
-推論流程：
-
-1. 解碼小圖（長邊約 224）→ 分類器算出「有物件」機率
-2. 機率 < 0.01 → 視為純海，直接顯示 0 個物件，不跑 OBB
-3. 機率 ≥ 0.01 → 解 1280 圖跑 YOLO-OBB、畫旋轉框
+### 架構
+- 套件：`com.ocean.segmentation`，App 名稱 OceanSeg。
+- 方案 A：
+  - Java 外殼：Activity/View、權限、無障礙服務 Android API、WakeLock、USB Host、通知、JNI。
+  - Python 核心（Chaquopy 17.2.0 / Python 3.12）：MAVLink、飛控判定、容量管理、設定。
+  - C++ NCNN JNI：`nativeInit`、`nativeGate`、`nativeDetect`。
+- NCNN 模型：
+  - `assets\ocean_gate_224\`：MobileNetV3-Small 純海分類器（FP16，約 3MB，CPU）。
+  - `assets\full_1280\`：YOLO11n-OBB 完整模型（1280 輸入，支援 Vulkan 時跑 GPU）。
+- 已移除啟動 GPU 暖機，第一次實際推論時才建立 Vulkan pipeline。
 
 ### 建置與安裝
 
@@ -292,39 +244,201 @@ cd android
 
 APK（通用 APK，內嵌 Chaquopy Python runtime，含 arm64-v8a 與 x86_64）：
 
-- `android\app\build\outputs\apk\debug\app-debug.apk`
+```text
+android\app\build\outputs\apk\debug\app-debug.apk
+```
 
 ```powershell
 adb install -r android\app\build\outputs\apk\debug\app-debug.apk
 ```
 
-方案 A 架構：Android Java 保留 Activity/View、權限、Service 宣告、AccessibilityService API 橋接與 NCNN Vulkan JNI；MAVLink/飛控判定/容量管理/設定由 `android\app\src\main\python\ocean_app\` Python 模組實作。
+需求：Android Studio（JBR）、SDK platform 37、build-tools、NDK `28.2.13676358`、CMake `3.22.1`；SDK 路徑寫在 `android\local.properties`。
 
-### App 功能與計時
+### 推論流程（App 內）
+1. 解碼小圖（長邊約 224）→ 分類器算出「有物件」機率。
+2. 機率 < 0.01 → 視為純海，直接顯示 0 個物件，不跑 OBB。
+3. 機率 ≥ 0.01 → 解 1280 圖跑 YOLO-OBB、畫旋轉框。
 
-- 底部置中「選擇圖片」選圖推論、「自動拍照」依設定間隔背景拍照（對焦與測光收斂後以高速快門 1/1000s 拍攝）；按一下開始、再按一下結束
-- 右上「拍照圖庫」：瀏覽／刪除自動拍照原圖（App 專屬 `auto_capture_image`，超過 100GB 自動刪最舊）
-- 右上「辨識結果」：瀏覽已儲存結果（點擊可縮放、左右滑動切換、長按多選刪除圖片與 JSON）
-- 右上「設定」內有「自動辨識設定」（自動辨識儲存開關，`seg_image` 超過 50GB 自動刪最舊）與「自動拍照設定」（自動拍照儲存開關、拍照間隔、拍照畫素 12MP / 50MP / 200MP）
-- 主頁 ViewPager2 左右滑動可切換 `prev_image` 歷史結果，預覽區可直接雙指縮放；上方狀態列固定顯示每張圖的耗時與物件數
-- 支援橫屏；結果圖可雙指縮放、拖曳、雙擊放大／還原
-- 啟動 logcat 會印出 CPU/執行緒/FP16 設定與 `gate p_object=...` 分類器機率：`adb logcat -s OceanSeg`
+### 第一次使用要手動開啟的權限
+1. **無障礙服務**：設定 → 協助工具 → 已安裝的應用程式 → OceanSeg → 開啟。
+2. **所有檔案存取權**：設定 → 應用程式 → OceanSeg → 所有檔案存取權 → 允許。
+3. **顯示在其他應用程式上層**：背景由飛控/MAVLink 觸發開原廠相機時需要（透明 1×1 overlay BALS 豁免）。
+4. **區域網路權限**（Android 17）：Wi-Fi 連 Docker SITL 或區網地面站時需要；開啟 App 會請求，也要允許。
+5. **通知權限**（建議）：顯示「自動拍照中」與錯誤通知。
+6. **相機權限**：Camera2「自動拍照」需要。
+
+> 首次安裝必須手動設定上述權限；之後重開機解鎖後，Android 會自動重新綁定已開啟的無障礙服務，不必手動開 App 畫面。若 App 被系統 force-stop，需重新開一次 App 或重開無障礙服務。
+
+### 主畫面功能
+- 右上：`拍照圖庫`、`辨識結果`、`設定`。
+- 主預覽：ViewPager2 左右滑動切換 `prev_image` 歷史圖，直接雙指縮放、拖曳、雙擊放大/還原；上方狀態列顯示每張圖的篩選/解碼/推論/畫框耗時與物件數。
+- 底部：`選擇圖片`、`自動拍照`、`相機拍照`。
+
+### 「選擇圖片」
+- 開啟 Samsung 相簿或系統文件選擇器。
+- 「自動辨識」開啟：跑 EXIF 縮圖/224 篩選 → 1280 完整推論 → 畫旋轉框 → 存 `prev_image` 歷史；有物件且「自動辨識儲存」開啟時另存 `seg_image` 與 JSON。
+- 「自動辨識」關閉：不推論，直接存縮圖到 `prev_image` 預覽。
+
+### 「自動拍照」（Camera2 背景拍照）
+- 按一下開始，再按一下停止。
+- 設定 → 自動拍照設定：
+  - 自動拍照儲存開關
+  - 拍照間隔：1/2/3/5/10/30/60 秒
+  - 拍照畫素：12MP / 50MP / 200MP（只列出實際支援的 JPEG 尺寸）
+  - 拍照快門：自動 / 1/1000 / 1/2000 / 1/4000 / 1/8000 秒
+- 輸出原圖存 App 專屬 `auto_capture_image`（超過 100GB 自動刪最舊）。
+
+### 「相機拍照」（Samsung 原廠相機 50MP 自動化）
+> S24 Ultra 標準 Camera2 API 通常只能拿約 12.5MP；真 50MP 需靠 Samsung 原廠相機專業模式。
+
+按「相機拍照」：
+1. 首次權限不足會顯示權限提示（無障礙服務、所有檔案存取權）。
+2. 權限齊全後開啟 Samsung 原廠相機。
+3. App 自動等待 UI 穩定（700ms）→ 點「更多」→ 等 800ms → 點「專業」→ 等 1200ms 驗證專業模式（ISO/EV/快門/白平衡/手動對焦/測光等控制項）。
+4. 依「設定 → 相機拍照設定 → 拍照間隔」（1/2/3/5/10/30/60 秒）按快門。
+5. 點擊後以點擊時間 ±3 秒的候選檔名找新照片（`.jpg`、`.jpeg`、`.dng`），檔案大小 >300KB 且連續兩次穩定才算寫入完成。
+6. 驗證 50MP（40M～60M 像素，例如 8160×6120）；非 50MP 會刪除並重新進專業模式，連續 3 次失敗才停止並顯示錯誤通知。
+7. 成功後：
+   - JPEG：EXIF 方向正規化為橫向。
+   - DNG（專業模式 RAW）：支援解析 TIFF 寬高、判定 50MP，不改寫 EXIF。
+   - 登記到容量管理清單與累計拍照張數。
+
+#### 容量管理
+- 本服務追蹤的照片總量 > **190GiB** 或手機剩餘空間 < **5GiB** 時，每次快門前：
+  - 排除最新 3 張與 30 秒內修改的檔案
+  - 從較舊照片中隨機刪除一張
+  - 最多嘗試 30 次
+- 只管理本服務追蹤的照片；手動拍或未被配對到的照片不計入。
+- App 內其他容量：`seg_image` 超過 50GB 刪最舊；`auto_capture_image` 超過 100GB 刪最舊；`prev_image` 最多 50 張。
+
+#### 停止
+- 主頁按「停止相機拍照」，或由飛控/MAVLink/通知停止。
+- 停相機時先按 Back 正常離開原廠相機（約 600ms 讓專業模式參數存檔），再 `killBackgroundProcesses` 關閉背景相機，不使用 force-stop，避免重置專業模式設定。
+- 從最近工作划掉 App：只停止拍照，不關閉服務與 MAVLink，之後仍可待命接收飛控/地面站命令。
+
+### 設定頁
+- **自動辨識設定**：自動辨識開關、自動辨識儲存開關。
+- **自動拍照設定**：Camera2 自動拍照的儲存/間隔/畫素/快門。
+- **相機拍照設定**：
+  - 拍照間隔：1/2/3/5/10/30/60 秒
+  - 解鎖電機之後多久開始拍照：1 秒、10 秒、1 分鐘、5 分鐘、10 分鐘、20 分鐘、30 分鐘
+  - 說明：飛控 `armed=true` 就開始計時，不要求高度達 1m；實際飛過（高度曾達 1m）後降到 <=0.5m 或上鎖持續 1 秒會停止。
 
 ---
 
-## 常見問題
+## 五、飛控與 MAVLink 整合
 
-**Q：推論顯示「找不到影像」？**
-A：`--dir` 指到空資料夾。影格在 `pipeline\data\frames_5sec` 或 `pipeline\data\Inference_5sec`。
+### 飛控觸發邏輯
+- `armed=true`（解鎖電機）即視為任務開始並開始計時；支援只在地面解鎖不飛的測試。
+- 延遲時間到 → 自動開始原廠相機拍照。
+- `armed=false` 上鎖持續 1 秒 → 停止拍照。
+- 實際飛過（高度曾 >=1m）後高度 <=0.5m 持續 1 秒 → 停止拍照。
+- 遙測（心跳/MAVLink）超過 5 秒沒收到 → 若正在拍照會自動停止。
+- 落地時仍 armed：需先 disarm 才接受下一趟任務（避免地面誤判新起飛）。
+- 手動停止後同一趟飛行不會被自動重開，要重新解鎖才開始新任務。
 
-**Q：net 常常漏檢？**
-A：先用 `--class-thr net=0.35`；再補 net 樣本、延長訓練或改用 YOLO11s-OBB。
+### 螢幕常亮與 watchdog
+- **收到飛控心跳就常亮**：飛控心跳在線或拍照中時，App 持有 `SCREEN_BRIGHT_WAKE_LOCK`（15 秒 timeout 每 500ms 刷新），不等到快門前才亮屏。
+- 沒有心跳且停止拍照後會自動釋放 WakeLock。
+- 飛控 watchdog：已解鎖且延遲已到，但拍照沒有在跑（且非手動停止）→ 每 3 秒檢查並強制啟動拍照；拍照狀態機停滯 >4 秒會自動重新排程。
+- 背景/飛控觸發開相機前會等螢幕進入互動狀態再開相機。
 
-**Q：為什麼不用軸對齊矩形？**
-A：長網的軸對齊矩形會框住大量空白；OBB 的旋轉框貼合度好很多。
+### 飛控連線方式
 
-**Q：想回到舊的軸對齊偵測或語意分割？**
-A：舊程式在 `pipeline\legacy\yolo_detect\`、`pipeline\legacy\deeplab\`；權重在 `pipeline\models\legacy_*\`。
+#### 1. USB OTG serial（真飛控）
+- App 使用 `usb-serial-for-android 3.9.0`，支援原生 USB CDC 與 FTDI/CP2102/CH340 USB-to-UART。
+- 第一次插上要按允許 USB 權限。
+- USB-to-UART 接飛控 TELEM：TX↔RX、RX↔TX、GND↔GND；3.3V 邏輯，通常不接 VCC。
+- 預設 baud 57600（SharedPreferences `fc_serial_baud`）；飛控參數 `SERIALx_PROTOCOL=2`、`SERIALx_BAUD` 要一致（TELEM 常見 57600，USB CDC 常見 115200）。
+- 若要同時充電，需支援 OTG+充電的 Hub，或改用無線充電；不要用普通被動 Y 分線器。
 
-**Q：Android 上純海圖沒有被跳過、還是很慢？**
-A：分類器目前純海訓練資料只有 6 段短時間窗，遇到沒見過的海面可能仍判成「有物件」而進入 OBB（只會變慢、不會漏框）。可用 `adb logcat -s OceanSeg` 看 `gate p_object` 機率；補更多真實純海資料重新訓練即可改善。
+#### 2. TCP client 接 SITL / 網路飛控
+- 在 App 私有目錄 `files/fc_tcp.txt` 寫入 `電腦IP:5762`，或設定 prefs `fc_tcp_host` / `fc_tcp_port`。
+- 手機模擬器未設定時預設連 `10.0.2.2:5760`。
+- Android 17 需允許「區域網路」權限。
+- 寫完 `fc_tcp.txt` 要重啟無障礙服務才會重新讀取。
+
+#### 3. 手機 TCP server（電腦直接連手機）
+- 手機監聽 `0.0.0.0:5760`；可用 `adb forward tcp:5760 tcp:5760` 或區網連線。
+- System ID 1、Component ID 100（camera）。
+- 命令：
+  - 開始：`MAV_CMD_IMAGE_START_CAPTURE (2000)`
+  - 停止：`MAV_CMD_IMAGE_STOP_CAPTURE (2001)`
+  - 查狀態：自訂 `31000`
+- 狀態：`STATUSTEXT` 回 `CAP RUN=.. PRO=.. CAM=.. N=.. ERR=..`
+
+### 目前限制：地面站 → 飛控 → 手機
+- 目前 USB/TCP 飛控 parser 只解析遙測（HEARTBEAT / GLOBAL_POSITION_INT），**尚未解析由飛控轉發的拍照 COMMAND_LONG，也未在此路徑回 ACK/STATUSTEXT**。
+- 因此目前：
+  - 電腦直接連手機 TCP 5760 可控制 start/stop/status。
+  - 飛控解鎖自動觸發拍照已可用。
+  - 「地面站 → 飛控 → 手機」命令轉發還需補 App parser/ACK/HEARTBEAT 與飛控 routing 設定。
+- 另外，手動按「相機拍照」後，若飛控解鎖再上鎖/落地，或手動開始時飛控心跳在線而後中斷 5 秒，飛控的停止事件也會停掉手動拍照（尚未區分 manual/FC 來源）。
+
+---
+
+## 六、地面站與 Docker SITL 測試
+
+### 直接控制手機（adb forward）
+```powershell
+adb forward tcp:5760 tcp:5760
+.venv\Scripts\python.exe ground_station\ground_station_camera_control.py start
+.venv\Scripts\python.exe ground_station\ground_station_camera_control.py status
+.venv\Scripts\python.exe ground_station\ground_station_camera_control.py stop
+```
+
+### 簡單模擬飛控
+```powershell
+adb forward tcp:5760 tcp:5760
+.venv\Scripts\python.exe ground_station\simulated_flight_controller.py
+```
+
+### Docker SITL 一鍵測試（不需 adb forward）
+手機與電腦同 Wi-Fi，Docker SITL 容器（預設 `allswell_embedded_interview-sitl-1`）已啟動且 5760/5762 映射到 0.0.0.0：
+
+```powershell
+.venv\Scripts\python.exe ground_station\docker_sitl_flight_test.py
+.venv\Scripts\python.exe ground_station\docker_sitl_flight_test.py --arm-only
+.venv\Scripts\python.exe ground_station\docker_sitl_flight_test.py --no-reset --pc-ip 192.168.68.60 --hold 20
+```
+
+腳本會自動：
+1. 重啟 Docker SITL（可用 `--no-reset` 跳過）。
+2. 透過 adb 設定手機 `files/fc_tcp.txt` = `電腦IP:5762`、授權區域網路/overlay、重啟無障礙服務。
+3. 等待 EKF → GUIDED → 解鎖 → 起飛到 `--alt`（預設 3m）→ 保持（自動依手機延遲 +20 秒）→ RTL → 上鎖。
+4. 即時印出手機 `capture_log.txt`，測試後移除 `fc_tcp.txt` 並還原無障礙設定。
+
+---
+
+## 七、除錯與常見問題
+
+### 看 log
+```powershell
+adb logcat -s AutoCapture50MP OceanSegPy OceanSeg
+adb shell tail -n 200 /sdcard/Android/data/com.ocean.segmentation/files/capture_log.txt
+```
+
+常見 log：
+```text
+MAVLink TCP listening on 5760 (Python)
+USB serial: no supported device / connected vid=... pid=... baud=...
+FC TCP client connected 192.168.68.60:5762
+screen wake lock ON (FC heartbeat or capturing)
+FC armed/takeoff detected armed=True alt=... autoStartDelayMs=...
+FC takeoff delay elapsed -> auto start capture
+pro mode: clicked 更多 / 專業 / verified -> ready
+click #1 expected=YYYYMMDD_HHMMSS pending=1
+capture OK #1 path=... dims=8160x6120
+FC landed/disarmed -> stop capture
+WATCHDOG: FC capture expected but not running -> force start
+```
+
+### 常見問題
+- **更新 APK 後相機拍照沒反應/不自動操作**：到 設定 → 協助工具 → OceanSeg → 關閉再開啟。
+- **背景由飛控觸發但相機沒開**：允許「顯示在其他應用程式上層」。
+- **Wi-Fi 連 SITL timeout**：確認 Android 17 區域網路權限、手機與電腦同 Wi-Fi、電腦防火牆允許 5762、IP 正確。
+- **USB serial 沒裝置**：確認資料線、Type-C OTG/Host 模式、飛控 USB CDC 或 USB-UART 接線 TX/RX 交叉、GND 共地、3.3V 邏輯、USB 權限已允許。
+- **相機拍到非 50MP**：確認專業模式解析度為 50MP；若專業模式開啟 RAW，Samsung 會輸出 DNG（App 支援 DNG）；要 JPG 可在相機設定關閉 RAW（若可用）。
+- **1 秒 RAW 50MP 掉張/容量**：單張 DNG 約 130～200MB，相機處理可能需數秒；1 秒間隔會讓相機排隊，部分點擊被忽略或延遲；15 分鐘 900 張約 135～180GB，發熱與相機緩衝是主要瓶頸。要穩定建議 2～5 秒間隔或改用 JPG。
+- **照片很快被刪**：App 容量政策為追蹤照片 >190GiB 或剩餘 <5GiB 時，排除最新 3 張與 30 秒內檔案後隨機刪舊照片；請預留足夠空間。
+- **DNG 方向**：DNG 不改寫 EXIF；JPEG 會做橫向正規化。
