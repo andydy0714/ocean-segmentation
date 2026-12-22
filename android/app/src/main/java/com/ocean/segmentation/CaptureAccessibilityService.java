@@ -97,6 +97,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
     private long cameraForegroundAt = 0;
     private long lastLoopTickAt = 0;
     private long lastWatchdogStartAt = 0;
+    private long lastWakeRetryAt = 0;
     private boolean wakeLockActive = false;
     private long lastRotationCheck = 0;
     private long lastPollAt = 0;
@@ -514,6 +515,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
         try {
             PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
             if (pm == null) return;
+            long now = SystemClock.uptimeMillis();
             if (keepOn) {
                 if (screenWakeLock == null) {
                     screenWakeLock = pm.newWakeLock(
@@ -521,6 +523,16 @@ public class CaptureAccessibilityService extends AccessibilityService {
                                     | PowerManager.ACQUIRE_CAUSES_WAKEUP,
                             "OceanSeg:captureScreen");
                     screenWakeLock.setReferenceCounted(false);
+                }
+                // 防護層：若拍照中/飛控心跳中螢幕仍被關閉，先釋放再重新 acquire，
+                // 讓 ACQUIRE_CAUSES_WAKEUP 能重新點亮螢幕，而不是只更新已持有的鎖
+                if (!pm.isInteractive() && screenWakeLock.isHeld()) {
+                    screenWakeLock.release();
+                    if (now - lastWakeRetryAt >= 5000L) {
+                        lastWakeRetryAt = now;
+                        SessionLog.log(this,
+                                "WATCHDOG: screen off while active -> reacquire wake lock");
+                    }
                 }
                 // 狀態輪詢每 500ms 會重新 acquire 刷新 timeout，螢幕保持恆亮
                 screenWakeLock.acquire(WAKE_LOCK_TIMEOUT_MS);
@@ -588,6 +600,8 @@ public class CaptureAccessibilityService extends AccessibilityService {
         }
         PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
         if (pm != null && !pm.isInteractive()) {
+            // 拍照中螢幕被關掉時主動重新觸發 WakeLock 點亮，再等下一輪狀態機
+            updateScreenWake(true);
             scheduleLoop(500L);
             return;
         }
