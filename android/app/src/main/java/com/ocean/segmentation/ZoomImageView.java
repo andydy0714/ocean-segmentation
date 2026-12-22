@@ -26,6 +26,7 @@ public class ZoomImageView extends ImageView {
     private float maxScale = 8f;
     private float currentScale = 1f;
 
+    // 建立可縮放圖片檢視並設定縮放/手勢偵測器。
     public ZoomImageView(Context context) {
         super(context);
         setScaleType(ScaleType.MATRIX);
@@ -33,6 +34,7 @@ public class ZoomImageView extends ImageView {
 
         scaleDetector = new ScaleGestureDetector(context,
                 new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                    // 雙指縮放時調整圖片縮放比例與位移。
                     @Override
                     public boolean onScale(ScaleGestureDetector detector) {
                         float factor = detector.getScaleFactor();
@@ -54,6 +56,7 @@ public class ZoomImageView extends ImageView {
 
         gestureDetector = new GestureDetector(context,
                 new GestureDetector.SimpleOnGestureListener() {
+                    // 單指拖曳時平移已放大的圖片。
                     @Override
                     public boolean onScroll(MotionEvent e1, MotionEvent e2, float distanceX, float distanceY) {
                         // 未放大時不攔截手勢，交給外層 ViewPager2 左右翻頁
@@ -66,6 +69,7 @@ public class ZoomImageView extends ImageView {
                         return true;
                     }
 
+                    // 雙擊時在原始尺寸與放大倍率間切換。
                     @Override
                     public boolean onDoubleTap(MotionEvent e) {
                         if (currentBitmap == null) {
@@ -87,31 +91,20 @@ public class ZoomImageView extends ImageView {
                 });
     }
 
+    // 判斷目前圖片是否處於放大狀態。
     private boolean isZoomed() {
         return currentScale > minScale * 1.01f;
     }
 
-    /** 重新完整適配到目前畫面大小（例如螢幕旋轉後）。 */
-    public void resetToFit() {
-        fitPending = true;
-        if (getWidth() > 0 && getHeight() > 0) {
-            fitToView();
-        } else {
-            post(new Runnable() {
-                @Override
-                public void run() {
-                    fitToView();
-                }
-            });
-        }
-    }
-
+    // 設定顯示的 Bitmap 並重新計算縮放與位置。
     @Override
     public void setImageBitmap(Bitmap bm) {
         super.setImageBitmap(bm);
         currentBitmap = bm;
         fitPending = true;
+        // 新 Bitmap 設定後延後重新計算縮放並置中。
         post(new Runnable() {
+            // 新 Bitmap 套用後重新計算縮放並置中。
             @Override
             public void run() {
                 fitToView();
@@ -119,6 +112,7 @@ public class ZoomImageView extends ImageView {
         });
     }
 
+    // View 尺寸改變時重新計算圖片縮放基準。
     @Override
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
@@ -127,6 +121,7 @@ public class ZoomImageView extends ImageView {
         }
     }
 
+    // 繪製經過縮放與平移的圖片。
     @Override
     protected void onDraw(Canvas canvas) {
         if (currentBitmap == null) {
@@ -139,6 +134,7 @@ public class ZoomImageView extends ImageView {
         canvas.restore();
     }
 
+    // 處理觸控事件：縮放、拖曳與切換給 ViewPager 手勢。
     @Override
     public boolean onTouchEvent(MotionEvent event) {
         if (currentBitmap == null) {
@@ -165,6 +161,7 @@ public class ZoomImageView extends ImageView {
         return true;
     }
 
+    // 將圖片縮放到符合 View 大小並置中。
     private void fitToView() {
         if (currentBitmap == null) {
             return;
@@ -192,6 +189,7 @@ public class ZoomImageView extends ImageView {
         invalidate();
     }
 
+    // 限制圖片平移範圍避免拖出畫面外。
     private void clampTranslation() {
         if (currentBitmap == null) {
             return;
@@ -226,6 +224,7 @@ public class ZoomImageView extends ImageView {
         matrix.setValues(values);
     }
 
+    // 將數值限制在 [min, max] 範圍內。
     private static float clamp(float value, float min, float max) {
         if (value < min) return min;
         if (value > max) return max;

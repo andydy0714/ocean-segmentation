@@ -8,14 +8,14 @@
 
 | 資料夾 | 放什麼 |
 |---|---|
-| `data\videos\` | 原始影片 |
-| `data\frames_5sec\` | 抽出的影格（jpg） |
-| `data\annotations\` | LabelMe / X-AnyLabeling 的 JSON |
-| `data\labels_5sec_obb\` | 轉出的 YOLO-OBB 標籤（txt） |
-| `data\Inference_5sec\` | 要推論的影格 |
-| `data\yolo_obb_dataset\` | 訓練用 images/labels + data.yaml |
-| `models\obb\best.pt` | YOLO-OBB 正式權重 |
-| `models\classifier\` | 純海分類器權重（MobileNetV3-Small）與評估結果 |
+| `pipeline\data\videos\` | 原始影片 |
+| `pipeline\data\frames_5sec\` | 抽出的影格（jpg） |
+| `pipeline\data\annotations\` | LabelMe / X-AnyLabeling 的 JSON |
+| `pipeline\data\labels_5sec_obb\` | 轉出的 YOLO-OBB 標籤（txt） |
+| `pipeline\data\Inference_5sec\` | 要推論的影格 |
+| `pipeline\data\yolo_obb_dataset\` | 訓練用 images/labels + data.yaml |
+| `pipeline\models\obb\best.pt` | YOLO-OBB 正式權重 |
+| `pipeline\models\classifier\` | 純海分類器權重（MobileNetV3-Small）與評估結果 |
 | `android\` | Android App 專案（NCNN、Java + JNI + C++） |
 
 ---
@@ -23,7 +23,7 @@
 ## 第 1 步：抽幀
 
 ```powershell
-python src\extract_frames.py --input data\videos --out data\frames_5sec --fps 0.2 --dedup 8
+python pipeline\src\extract_frames.py --input pipeline\data\videos --out pipeline\data\frames_5sec --fps 0.2 --dedup 8
 ```
 
 `--fps 0.2` 約每 5 秒一張；`--dedup` 越大越嚴格，留下的影格越少。
@@ -33,13 +33,13 @@ python src\extract_frames.py --input data\videos --out data\frames_5sec --fps 0.
 已人工確認的純海時間區段可一次抽出並建立空的 LabelMe JSON（`shapes=[]`）：
 
 ```powershell
-python src\extract_pure_ocean.py --all
+python pipeline\src\extract_pure_ocean.py --all
 ```
 
 也可以指定單一影片區段：
 
 ```powershell
-python src\extract_pure_ocean.py --video data\videos\某影片.mp4 --start 45.0 --end 51.5 --interval 0.25
+python pipeline\src\extract_pure_ocean.py --video pipeline\data\videos\某影片.mp4 --start 45.0 --end 51.5 --interval 0.25
 ```
 
 抽完要重跑第 3 步 `labelme_to_obb.py`，讓新增的純海圖也產生空標籤 txt。
@@ -48,7 +48,7 @@ python src\extract_pure_ocean.py --video data\videos\某影片.mp4 --start 45.0 
 
 ## 第 2 步：標註
 
-用 X-AnyLabeling 開啟 `data\frames_5sec`，在物件上點一下讓 SAM 畫輪廓，存成同名 `.json`。
+用 X-AnyLabeling 開啟 `pipeline\data\frames_5sec`，在物件上點一下讓 SAM 畫輪廓，存成同名 `.json`。
 
 **只標這五類**：
 
@@ -64,17 +64,17 @@ python src\extract_pure_ocean.py --video data\videos\某影片.mp4 --start 45.0 
 - 不確定 → `ignore`
 - 標籤名稱必須完全使用上表；其他名稱會被忽略
 
-把 `.json` 放到 `data\annotations\`。
+把 `.json` 放到 `pipeline\data\annotations\`。
 
 ---
 
 ## 第 3 步：JSON → YOLO-OBB 標籤
 
 ```powershell
-python src\labelme_to_obb.py
+python pipeline\src\labelme_to_obb.py
 ```
 
-- 讀 `data\annotations\`，輸出 `data\labels_5sec_obb\`
+- 讀 `pipeline\data\annotations\`，輸出 `pipeline\data\labels_5sec_obb\`
 - 多邊形會用最小外接旋轉矩形轉成 **4 個角點**
 - ocean / sky / ignore 會跳過；未知標籤會印出警告
 - 純海圖（`shapes=[]`）會輸出空標籤檔，代表沒有物件（分類器的 ocean 類別）
@@ -92,7 +92,7 @@ OBB 標籤每行 9 個數字：
 ## 第 4 步：檢查標籤
 
 ```powershell
-python src\check_data.py
+python pipeline\src\check_data.py
 ```
 
 確認：
@@ -106,11 +106,11 @@ python src\check_data.py
 ## 第 5 步：建立 OBB 資料集
 
 ```powershell
-python src\prepare_dataset.py
+python pipeline\src\prepare_dataset.py
 ```
 
-- 依 `data\val_5sec.txt` 切 train / val
-- 用硬連結建立 `data\yolo_obb_dataset\images\{train,val}`
+- 依 `pipeline\data\val_5sec.txt` 切 train / val
+- 用硬連結建立 `pipeline\data\yolo_obb_dataset\images\{train,val}`
 - 複製標籤到 `labels\{train,val}`
 - 產生 `data.yaml`
 
@@ -119,19 +119,19 @@ python src\prepare_dataset.py
 ## 第 6 步：訓練
 
 ```powershell
-python src\train.py
+python pipeline\src\train.py
 ```
 
 常用參數：
 
 ```powershell
-python src\train.py --epochs 50 --imgsz 1280 --batch 4
-python src\train.py --epochs 100 --imgsz 1280 --batch 4
+python pipeline\src\train.py --epochs 50 --imgsz 1280 --batch 4
+python pipeline\src\train.py --epochs 100 --imgsz 1280 --batch 4
 ```
 
-- 預設用 `models\obb\yolo11n-obb.pt` 當基礎權重
-- 訓練輸出在 `models\obb\runs\train`
-- 結束後最佳權重會複製到 `models\obb\best.pt`
+- 預設用 `pipeline\models\obb\yolo11n-obb.pt` 當基礎權重
+- 訓練輸出在 `pipeline\models\obb\runs\train`
+- 結束後最佳權重會複製到 `pipeline\models\obb\best.pt`
 - 測試時加 `--no-copy`，避免覆蓋正式權重
 
 目前 100 epochs 的結果：mAP50 0.65；boat 0.880、fish 0.529、net 0.540。
@@ -144,33 +144,33 @@ net 仍比舊的軸對齊偵測模型難學，建議增加 net 樣本或改用 Y
 單張：
 
 ```powershell
-python src\predict.py --checkpoint models\obb\best.pt --image data\frames_5sec\clip01_001.jpg --out outputs
+python pipeline\src\predict.py --checkpoint pipeline\models\obb\best.pt --image pipeline\data\frames_5sec\clip01_001.jpg --out pipeline\outputs
 ```
 
 整個資料夾：
 
 ```powershell
-python src\predict.py --checkpoint models\obb\best.pt --dir data\Inference_5sec --out outputs
+python pipeline\src\predict.py --checkpoint pipeline\models\obb\best.pt --dir pipeline\data\Inference_5sec --out pipeline\outputs
 
-python src\predict.py --checkpoint models\obb\best.pt --dir data\frames_5sec --out outputs_all
+python pipeline\src\predict.py --checkpoint pipeline\models\obb\best.pt --dir pipeline\data\frames_5sec --out pipeline\outputs_all
 ```
 
 net 容易低於 0.5，建議單獨放寬：
 
 ```powershell
-python src\predict.py --checkpoint models\obb\best.pt --dir data\Inference_5sec --out outputs --conf 0.5 --class-thr net=0.35
+python pipeline\src\predict.py --checkpoint pipeline\models\obb\best.pt --dir pipeline\data\Inference_5sec --out pipeline\outputs --conf 0.5 --class-thr net=0.35
 ```
 
 只看特定類別：
 
 ```powershell
-python src\predict.py --checkpoint models\obb\best.pt --dir data\Inference_5sec --out outputs --classes fish,boat,net
+python pipeline\src\predict.py --checkpoint pipeline\models\obb\best.pt --dir pipeline\data\Inference_5sec --out pipeline\outputs --classes fish,boat,net
 ```
 
 速度優先（只存 JSON，不畫圖）：
 
 ```powershell
-python src\predict.py --checkpoint models\obb\best.pt --dir data\Inference_5sec --out outputs --json-only
+python pipeline\src\predict.py --checkpoint pipeline\models\obb\best.pt --dir pipeline\data\Inference_5sec --out pipeline\outputs --json-only
 ```
 
 需要無損 overlay PNG 時再加 `--save-png`；預設只存 JPG（品質 95）。
@@ -178,7 +178,7 @@ python src\predict.py --checkpoint models\obb\best.pt --dir data\Inference_5sec 
 快速篩選**預設開啟**：1/8 解碼 + 480 判斷 + conf 0.01。純海洋圖片會直接跳過完整推論。
 
 ```powershell
-python src\predict.py --checkpoint models\obb\best.pt --dir data\Inference_5sec --out outputs --class-thr net=0.35 --prefilter
+python pipeline\src\predict.py --checkpoint pipeline\models\obb\best.pt --dir pipeline\data\Inference_5sec --out pipeline\outputs --class-thr net=0.35 --prefilter
 ```
 
 - 沒有物件 → 跳過完整 1280 推論，**不寫任何檔案（連 JSON 都沒有）**
@@ -212,7 +212,7 @@ python src\predict.py --checkpoint models\obb\best.pt --dir data\Inference_5sec 
 
 ### 推論評估（Precision）
 
-預設會讀 `data\annotations\` 裡同檔名的 LabelMe JSON 當答案，在最後印出：
+預設會讀 `pipeline\data\annotations\` 裡同檔名的 LabelMe JSON 當答案，在最後印出：
 
 ```
 框 Precision（預測框中心落在真值框內算命中、不看類別，以最終畫出的框為準）：
@@ -222,7 +222,7 @@ python src\predict.py --checkpoint models\obb\best.pt --dir data\Inference_5sec 
 - 真值框：LabelMe 多邊形轉成 `minAreaRect` 最小外接旋轉框，忽略 ocean / sky / ignore
 - 命中條件：最終畫出的預測框中心點落在任何一個真值旋轉框內（不限一對一、不看類別）
 - 評估用的是最後畫出來的框，所以會受 `--conf`、`--class-thr`、`--iou`（NMS）與快速篩選影響
-- `--annotations`：標註資料夾，預設 `data\annotations`；給 `""` 可關閉評估
+- `--annotations`：標註資料夾，預設 `pipeline\data\annotations`；給 `""` 可關閉評估
 - `--iou`：NMS IoU 門檻（預設 0.5，所有類別共用，使用旋轉四邊形實際重疊 IoU）
 
 ---
@@ -234,21 +234,21 @@ Android 端已改用分類器做第一道篩選：先判斷整張圖是不是純
 ### 訓練
 
 ```powershell
-python src\train_ocean_classifier.py --deploy --epochs 30 --lr 0.0002
+python pipeline\src\train_ocean_classifier.py --deploy --epochs 30 --lr 0.0002
 ```
 
-- 資料：`data\frames_5sec` + `data\labels_5sec_obb`（空標籤 = 純海 ocean，有框 = object）
+- 資料：`pipeline\data\frames_5sec` + `pipeline\data\labels_5sec_obb`（空標籤 = 純海 ocean，有框 = object）
 - 前處理：整張圖等比縮到 224 長邊、灰 114 padding 成 224×224、ImageNet 正規化
 - 訓練時做顏色/亮度/對比/gamma/翻轉/模擬水面陽光反射等增強
 - `--deploy`：把所有已知純海時間窗都納入訓練（每個時間窗抽 25% 當 val）；不加這個參數則依 `OCEAN_WINDOWS` 保留未見過的時間窗做 test
-- 輸出：`models\classifier\mobilenetv3_small_ocean.pt`、`metrics.json`
+- 輸出：`pipeline\models\classifier\mobilenetv3_small_ocean.pt`、`metrics.json`
 
 目前純海場景資料仍有限（6 段短時間窗），準確率待之後補更多真實純海影片／照片再加強。
 
 ### 匯出成 NCNN 並放進 Android
 
 ```powershell
-python src\export_ocean_classifier.py --copy-to-android
+python pipeline\src\export_ocean_classifier.py --copy-to-android
 ```
 
 輸出 `ocean_gate_224/model.ncnn.param` / `model.ncnn.bin`（FP16）並複製到 `android\app\src\main\assets\ocean_gate_224\`。
@@ -315,7 +315,7 @@ adb install -r android\app\build\outputs\apk\debug\app-debug.apk
 ## 常見問題
 
 **Q：推論顯示「找不到影像」？**
-A：`--dir` 指到空資料夾。影格在 `data\frames_5sec` 或 `data\Inference_5sec`。
+A：`--dir` 指到空資料夾。影格在 `pipeline\data\frames_5sec` 或 `pipeline\data\Inference_5sec`。
 
 **Q：net 常常漏檢？**
 A：先用 `--class-thr net=0.35`；再補 net 樣本、延長訓練或改用 YOLO11s-OBB。
@@ -324,7 +324,7 @@ A：先用 `--class-thr net=0.35`；再補 net 樣本、延長訓練或改用 YO
 A：長網的軸對齊矩形會框住大量空白；OBB 的旋轉框貼合度好很多。
 
 **Q：想回到舊的軸對齊偵測或語意分割？**
-A：舊程式在 `legacy\yolo_detect\`、`legacy\deeplab\`；權重在 `models\legacy_*\`。
+A：舊程式在 `pipeline\legacy\yolo_detect\`、`pipeline\legacy\deeplab\`；權重在 `pipeline\models\legacy_*\`。
 
 **Q：Android 上純海圖沒有被跳過、還是很慢？**
 A：分類器目前純海訓練資料只有 6 段短時間窗，遇到沒見過的海面可能仍判成「有物件」而進入 OBB（只會變慢、不會漏框）。可用 `adb logcat -s OceanSeg` 看 `gate p_object` 機率；補更多真實純海資料重新訓練即可改善。

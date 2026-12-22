@@ -39,6 +39,7 @@ public class UsbSerialBridge {
     private boolean receiverRegistered = false;
 
     private final BroadcastReceiver usbReceiver = new BroadcastReceiver() {
+        // 接收 USB 權限、裝置插入與拔除廣播，更新連線狀態。
         @Override
         public void onReceive(Context ctx, Intent intent) {
             String action = intent != null ? intent.getAction() : null;
@@ -59,11 +60,13 @@ public class UsbSerialBridge {
         }
     };
 
+    // 建立 USB serial 橋接器並註冊 USB 廣播接收器。
     public UsbSerialBridge(Context context) {
         this.context = context.getApplicationContext();
         this.usbManager = (UsbManager) this.context.getSystemService(Context.USB_SERVICE);
     }
 
+    // 註冊 USB 廣播並嘗試開啟目前連接的 USB serial 裝置。
     public void start() {
         if (running) return;
         running = true;
@@ -84,6 +87,7 @@ public class UsbSerialBridge {
         tryConnect();
     }
 
+    // 停止讀取執行緒、關閉 serial port 並取消註冊廣播。
     public void stop() {
         running = false;
         closePort();
@@ -96,6 +100,7 @@ public class UsbSerialBridge {
         }
     }
 
+    // 從 SharedPreferences 讀取 USB serial 鮑率（預設 57600）。
     private int getBaudRate() {
         try {
             SharedPreferences prefs = context.getSharedPreferences(
@@ -106,6 +111,7 @@ public class UsbSerialBridge {
         }
     }
 
+    // 尋找 USB serial 驅動、要求權限並開啟 port，啟動讀取執行緒。
     private synchronized void tryConnect() {
         if (!running || activePort != null || usbManager == null) return;
         try {
@@ -165,8 +171,10 @@ public class UsbSerialBridge {
         }
     }
 
+    // 建立並啟動 USB serial 讀取/寫入執行緒。
     private void startReadThread() {
         readThread = new Thread(new Runnable() {
+            // USB serial 讀寫迴圈：讀取位元組轉 hex 給 Python，並送出 Python 待傳封包。
             @Override
             public void run() {
                 byte[] buf = new byte[4096];
@@ -197,6 +205,7 @@ public class UsbSerialBridge {
         readThread.start();
     }
 
+    // 安全關閉 USB serial port。
     private synchronized void closePort() {
         UsbSerialPort port = activePort;
         UsbDeviceConnection conn = activeConnection;
@@ -212,6 +221,7 @@ public class UsbSerialBridge {
         }
     }
 
+    // 把位元組陣列轉換成小寫 hex 字串。
     private static String bytesToHex(byte[] data, int length) {
         char[] hex = new char[length * 2];
         final char[] digits = "0123456789abcdef".toCharArray();
@@ -223,6 +233,7 @@ public class UsbSerialBridge {
         return new String(hex);
     }
 
+    // 把 hex 字串轉換成位元組陣列（忽略非法字元）。
     private static byte[] hexToBytes(String hex) {
         int len = hex.length() / 2;
         byte[] out = new byte[len];

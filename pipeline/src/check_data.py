@@ -25,6 +25,7 @@ IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff"}
 
 # 主程式：解析參數、檢查所有影像的 OBB 標籤格式並輸出統計
 def main():
+    """主程式：讀取標籤資料夾並檢查格式與類別統計。"""
     # 解析影像、標籤與驗證清單路徑
     ap = argparse.ArgumentParser()
     ap.add_argument("--images", default=str(FRAMES_5SEC_DIR))

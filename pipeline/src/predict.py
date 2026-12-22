@@ -398,6 +398,7 @@ def process_image(model, path, args):
 
 # 把 --image 或 --dir 轉成要推論的圖片清單（遞迴搜尋影像檔）
 def iter_images(path):
+    """展開單張影像或資料夾內所有支援的圖片路徑。"""
     p = Path(path)
     if p.is_file():
         return [p]
@@ -406,6 +407,7 @@ def iter_images(path):
 
 # 主程式：載入模型、逐張推論、輸出結果並彙整 Precision 評估
 def main():
+    """主程式：載入模型對圖片執行 OBB 推論、畫框並輸出結果與評估。"""
     # 解析命令列參數（推論門檻、篩選設定、輸出與評估選項）
     ap = argparse.ArgumentParser()
     ap.add_argument("--checkpoint", default=str(DEFAULT_WEIGHTS))

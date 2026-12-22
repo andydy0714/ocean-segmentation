@@ -14,6 +14,7 @@ import android.widget.TextView;
 /** 自動辨識設定子頁面：自動辨識開關與自動辨識儲存開關。 */
 public class AutoRecognizeSettingsActivity extends Activity {
 
+    // 建立自動辨識設定頁（自動辨識與自動儲存開關）。
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -46,6 +47,7 @@ public class AutoRecognizeSettingsActivity extends Activity {
         // 自動辨識開關（最上方）：關閉時不推論，只在預覽區顯示原圖
         root.addView(makeSwitchRow("自動辨識", ResultStore.isAutoRecognize(this),
                 new CompoundButton.OnCheckedChangeListener() {
+                    // 切換是否啟用自動辨識。
                     @Override
                     public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
                         ResultStore.setAutoRecognize(AutoRecognizeSettingsActivity.this, isChecked);
@@ -63,6 +65,7 @@ public class AutoRecognizeSettingsActivity extends Activity {
         // 自動辨識儲存開關
         root.addView(makeSwitchRow("自動辨識儲存", ResultStore.isAutoSave(this),
                 new CompoundButton.OnCheckedChangeListener() {
+                    // 切換辨識後是否自動儲存結果。
                     @Override
                     public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
                         ResultStore.setAutoSave(AutoRecognizeSettingsActivity.this, isChecked);

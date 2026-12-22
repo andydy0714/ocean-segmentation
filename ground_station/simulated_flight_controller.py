@@ -53,6 +53,7 @@ def send_state(conn, armed, alt_m, throttle):
 
 
 def main():
+    """模擬飛控主迴圈：依時間軸送出地面、起飛、飛行、降落 MAVLink 狀態。"""
     conn = mavutil.mavlink_connection(
         "tcp:127.0.0.1:5760",
         source_system=1,

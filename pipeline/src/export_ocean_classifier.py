@@ -20,11 +20,13 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 ROOT = Path(__file__).resolve().parent.parent
 CKPT = ROOT / "models" / "classifier" / "mobilenetv3_small_ocean.pt"
 OUT_DIR = ROOT / "models" / "classifier" / "ocean_gate_224_ncnn_model"
-ANDROID_DIR = ROOT / "android" / "app" / "src" / "main" / "assets" / "ocean_gate_224"
+# pipeline/ 與 android/ 並列，因此 Android assets 位於 pipeline 的上一層
+ANDROID_DIR = ROOT.parent / "android" / "app" / "src" / "main" / "assets" / "ocean_gate_224"
 
 
 # 主程式：載入分類器 checkpoint、匯出 NCNN，並可選擇複製到 Android assets
 def main():
+    """主程式：載入分類器 checkpoint、匯出 NCNN，並可選擇複製到 Android assets。"""
     # 解析 checkpoint、輸出位置與是否複製到 Android
     ap = argparse.ArgumentParser()
     ap.add_argument("--checkpoint", default=str(CKPT))

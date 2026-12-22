@@ -9,6 +9,7 @@
 
 import os
 import random
+import struct
 import time
 
 from java import jclass
@@ -23,6 +24,7 @@ MAX_DELETE_ATTEMPTS = 30
 
 
 def log(context, message):
+    """寫入 SessionLog 或 logcat，記錄容量管理事件。"""
     try:
         jclass("com.ocean.segmentation.SessionLog").log(context, str(message))
     except Exception:
@@ -33,6 +35,7 @@ def log(context, message):
 
 
 def has_all_files_permission(context):
+    """檢查 Android 是否已授予「所有檔案存取權」。"""
     try:
         return bool(jclass("android.os.Environment").isExternalStorageManager())
     except Exception:
@@ -43,6 +46,7 @@ def has_all_files_permission(context):
 
 
 def camera_dir():
+    """取得 Samsung 原廠相機輸出目錄（DCIM/Camera）。"""
     try:
         Environment = jclass("android.os.Environment")
         dcim = Environment.getExternalStoragePublicDirectory("DCIM")
@@ -52,6 +56,7 @@ def camera_dir():
 
 
 def free_bytes():
+    """取得手機內部儲存空間目前剩餘位元組。"""
     try:
         Environment = jclass("android.os.Environment")
         stat = jclass("android.os.StatFs")(str(Environment.getExternalStorageDirectory().getAbsolutePath()))
@@ -60,24 +65,72 @@ def free_bytes():
         return 0
 
 
+def _read_dng_size(path):
+    """解析 DNG/TIFF 標頭取得 [width, height]；失敗回傳 [0, 0]。"""
+    try:
+        with open(str(path), "rb") as f:
+            header = f.read(8)
+            if len(header) < 8 or header[:2] not in (b"II", b"MM"):
+                return [0, 0]
+            endian = "<" if header[:2] == b"II" else ">"
+            if struct.unpack(endian + "H", header[2:4])[0] != 42:
+                return [0, 0]
+            ifd_off = struct.unpack(endian + "I", header[4:8])[0]
+            f.seek(ifd_off)
+            count_bytes = f.read(2)
+            if len(count_bytes) < 2:
+                return [0, 0]
+            count = struct.unpack(endian + "H", count_bytes)[0]
+            entries = f.read(count * 12)
+            width = height = 0
+            for i in range(count):
+                off = i * 12
+                if off + 12 > len(entries):
+                    break
+                tag, typ, cnt = struct.unpack(endian + "HHI", entries[off:off + 8])
+                if tag not in (256, 257):
+                    continue
+                raw = entries[off + 8:off + 12]
+                if typ == 3:  # SHORT
+                    val = struct.unpack(endian + "H", raw[:2])[0]
+                elif typ == 4:  # LONG
+                    val = struct.unpack(endian + "I", raw)[0]
+                else:
+                    continue
+                if tag == 256:
+                    width = int(val)
+                else:
+                    height = int(val)
+            return [width, height]
+    except Exception:
+        return [0, 0]
+
+
 def read_size(path):
-    """讀 JPEG 標頭取得 [width, height]（不整張解碼）。"""
+    """讀圖片標頭取得 [width, height]（JPEG 用 BitmapFactory、DNG 解析 TIFF）。"""
+    if str(path).lower().endswith(".dng"):
+        return _read_dng_size(path)
     try:
         Options = jclass("android.graphics.BitmapFactory$Options")
         opts = Options()
         opts.inJustDecodeBounds = True
         jclass("android.graphics.BitmapFactory").decodeFile(str(path), opts)
-        return [int(opts.outWidth), int(opts.outHeight)]
+        result = [int(opts.outWidth), int(opts.outHeight)]
+        if result[0] > 0 and result[1] > 0:
+            return result
     except Exception:
-        return [0, 0]
+        pass
+    return _read_dng_size(path)
 
 
 def is_50mp(width, height):
+    """依寬高乘積判斷是否符合 50MP 範圍（40M~60M 像素）。"""
     pixels = int(width) * int(height)
     return MIN_50MP_PIXELS <= pixels <= MAX_50MP_PIXELS
 
 
 def register_captured(context, path):
+    """把拍好的照片加入 Python 管理清單。"""
     try:
         files = settings.get_captured_files(context)
         path = str(path)
@@ -89,6 +142,7 @@ def register_captured(context, path):
 
 
 def _choose_random_victim(files):
+    """從舊照片中排除最新 3 張與 30 秒內檔案後隨機挑一張刪除。"""
     if len(files) <= 3:
         return None
     entries = []
@@ -156,6 +210,10 @@ def prepare_for_capture(context):
 def normalize_landscape_exif(context, path, target_rotation):
     """Samsung 原廠相機可能寫入直向 EXIF Orientation，依實際像素改成橫向。"""
     try:
+        # RAW(DNG) 多半是 50MP 專業模式格式，不改動原始檔的 EXIF 避免破壞 RAW
+        if str(path).lower().endswith(".dng"):
+            log(context, "skip EXIF normalize for DNG path=%s" % path)
+            return
         width, height = read_size(path)
         if width <= 0 or height <= 0:
             return

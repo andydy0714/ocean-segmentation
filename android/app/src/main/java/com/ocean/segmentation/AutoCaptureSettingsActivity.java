@@ -37,6 +37,7 @@ public class AutoCaptureSettingsActivity extends Activity {
     private Spinner sizeSpinner;
     private List<Size> sizes = new ArrayList<>();
 
+    // 建立自動拍照設定頁（儲存開關、間隔、畫素、快門）。
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -79,6 +80,7 @@ public class AutoCaptureSettingsActivity extends Activity {
         Switch saveToggle = new Switch(this);
         saveToggle.setChecked(ResultStore.isAutoCaptureSave(this));
         saveToggle.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            // 切換自動拍照是否儲存照片。
             @Override
             public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
                 ResultStore.setAutoCaptureSave(AutoCaptureSettingsActivity.this, isChecked);
@@ -124,12 +126,14 @@ public class AutoCaptureSettingsActivity extends Activity {
         }
         intervalSpinner.setSelection(selectedIdx);
         intervalSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            // 儲存拍照間隔設定。
             @Override
             public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
                 ResultStore.setCaptureInterval(AutoCaptureSettingsActivity.this,
                         INTERVAL_VALUES[pos]);
             }
 
+            // 維持原拍照間隔。
             @Override
             public void onNothingSelected(AdapterView<?> parent) {
             }
@@ -188,12 +192,14 @@ public class AutoCaptureSettingsActivity extends Activity {
         }
         shutterSpinner.setSelection(shutterIdx);
         shutterSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            // 儲存拍照快門速度設定。
             @Override
             public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
                 ResultStore.setCaptureShutterNs(AutoCaptureSettingsActivity.this,
                         SHUTTER_VALUES_NS[pos]);
             }
 
+            // 維持原快門速度。
             @Override
             public void onNothingSelected(AdapterView<?> parent) {
             }
@@ -218,6 +224,7 @@ public class AutoCaptureSettingsActivity extends Activity {
         }
     }
 
+    // 相機權限允許後重新載入可用的拍照尺寸清單。
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions,
                                            int[] grantResults) {
@@ -303,6 +310,7 @@ public class AutoCaptureSettingsActivity extends Activity {
         }
         sizeSpinner.setSelection(selected);
         sizeSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            // 儲存拍照畫素尺寸設定。
             @Override
             public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
                 if (pos >= 0 && pos < sizes.size()) {
@@ -311,6 +319,7 @@ public class AutoCaptureSettingsActivity extends Activity {
                 }
             }
 
+            // 維持原拍照尺寸。
             @Override
             public void onNothingSelected(AdapterView<?> parent) {
             }

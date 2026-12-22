@@ -29,6 +29,7 @@ public class StockCameraSettingsActivity extends Activity {
             "10 秒", "1 分鐘", "5 分鐘", "10 分鐘", "20 分鐘", "30 分鐘"
     };
 
+    // 建立相機拍照設定頁（拍照間隔與起飛延遲）。
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -85,6 +86,7 @@ public class StockCameraSettingsActivity extends Activity {
         spinner.setSelection(selected);
         final boolean[] binding = new boolean[]{true};
         spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            // 儲存相機拍照間隔設定。
             @Override
             public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
                 if (!binding[0] && pos >= 0 && pos < INTERVAL_VALUES_MS.length) {
@@ -93,6 +95,7 @@ public class StockCameraSettingsActivity extends Activity {
                 }
             }
 
+            // 維持原相機拍照間隔。
             @Override
             public void onNothingSelected(AdapterView<?> parent) {
             }
@@ -133,6 +136,7 @@ public class StockCameraSettingsActivity extends Activity {
         }
         takeoffSpinner.setSelection(takeoffSelected);
         takeoffSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            // 儲存起飛後延遲開始拍照設定。
             @Override
             public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
                 if (!binding[0] && pos >= 0 && pos < TAKEOFF_DELAY_VALUES_MS.length) {
@@ -141,6 +145,7 @@ public class StockCameraSettingsActivity extends Activity {
                 }
             }
 
+            // 維持原起飛延遲設定。
             @Override
             public void onNothingSelected(AdapterView<?> parent) {
             }

@@ -14,7 +14,9 @@ TELEMETRY_TIMEOUT_SEC = 5.0
 
 
 class FlightController:
+    """飛控狀態控制器：追蹤 armed/高度並決定自動開始與停止拍照時機。"""
     def __init__(self, context, sink):
+        """初始化飛控狀態、計時器、鎖與回呼物件。"""
         self.context = context
         self.sink = sink
         self.lock = threading.RLock()
@@ -30,6 +32,7 @@ class FlightController:
         self.link_guard = False
 
     def _log(self, message):
+        """同時寫入 Android SessionLog（失敗時退回 logcat）。"""
         try:
             jclass("com.ocean.segmentation.SessionLog").log(self.context, str(message))
         except Exception:
@@ -39,6 +42,7 @@ class FlightController:
                 pass
 
     def on_telemetry(self, armed, altitude):
+        """接收飛控 armed 與高度更新，判斷解鎖起飛、降落與高度里程碑。"""
         now = time.monotonic()
         try:
             armed = bool(armed)
@@ -72,6 +76,7 @@ class FlightController:
                     self.landing_at = 0.0
 
     def set_running(self, running):
+        """同步目前是否正在拍照，決定飛控失聯保護是否生效。"""
         now = time.monotonic()
         with self.lock:
             self.running = bool(running)
@@ -85,6 +90,7 @@ class FlightController:
                     self.auto_started = True
 
     def tick(self):
+        """週期檢查起飛延遲、降落確認與遙測逾時，回呼開始/停止拍照。"""
         now = time.monotonic()
         action = None
         reason = None

@@ -21,6 +21,7 @@ public class UiUtil {
         arrow.setPadding(20, 12, 12, 12);
         arrow.setContentDescription("返回");
         arrow.setOnClickListener(new View.OnClickListener() {
+            // 點擊時呼叫傳入的動作回呼。
             @Override
             public void onClick(View v) {
                 activity.finish();
@@ -32,6 +33,7 @@ public class UiUtil {
     /** 避開狀態列／導覽列，四邊加上 basePadding + 系統列留白。 */
     public static void applySystemBarPadding(final View v, final int basePadding) {
         v.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+            // 套用系統列內距後回傳已處理的 WindowInsets。
             @Override
             public WindowInsets onApplyWindowInsets(View view, WindowInsets insets) {
                 int left, top, right, bottom;

@@ -21,7 +21,7 @@
 | 項目 | 數值 |
 |---|---|
 | 模型 | YOLO11n-OBB |
-| 權重 | `models\obb\best.pt`，約 5.4MB |
+| 權重 | `pipeline\models\obb\best.pt`，約 5.4MB |
 | 參數 | 2.65M |
 | 訓練 | 253 train / 45 val、imgsz 1280、100 epochs |
 | 驗證 mAP50 | 0.65 |
@@ -34,41 +34,43 @@
 
 ```
 ocean-segmentation/
-├─ src/
-│  ├─ config.py            類別、路徑、預設參數
-│  ├─ extract_frames.py    影片抽幀
-│  ├─ labelme_to_obb.py    LabelMe JSON → YOLO-OBB txt（9 欄）
-│  ├─ prepare_dataset.py   建立 OBB 資料集與 data.yaml
-│  ├─ check_data.py        OBB 標籤格式與類別統計
-│  ├─ train.py             訓練 YOLO-OBB
-│  └─ predict.py           OBB 推論、畫旋轉框、存 JSON
-├─ data/
-│  ├─ videos/              原始影片
-│  ├─ frames_5sec/         抽出的影格（4K jpg）
-│  ├─ annotations/         LabelMe JSON
-│  ├─ labels_5sec_obb/     YOLO-OBB 標籤（txt）
-│  ├─ Inference_5sec/      推論用影格
-│  ├─ yolo_obb_dataset/    訓練用 images/labels + data.yaml
-│  └─ archive/             舊資料集與壓縮檔
-├─ models/
-│  ├─ obb/best.pt          正式 OBB 權重
-│  ├─ legacy_yolo_detect/  舊軸對齊偵測權重（對照）
-│  └─ legacy_deeplab/      舊語意分割權重（對照）
-├─ outputs/                推論結果
+├─ pipeline/               圖片處理、標註、訓練與推論流程（程式＋資料＋模型＋輸出）
+│  ├─ src/
+│  │  ├─ config.py            類別、路徑、預設參數
+│  │  ├─ extract_frames.py    影片抽幀
+│  │  ├─ labelme_to_obb.py    LabelMe JSON → YOLO-OBB txt（9 欄）
+│  │  ├─ prepare_dataset.py   建立 OBB 資料集與 data.yaml
+│  │  ├─ check_data.py        OBB 標籤格式與類別統計
+│  │  ├─ train.py             訓練 YOLO-OBB
+│  │  └─ predict.py           OBB 推論、畫旋轉框、存 JSON
+│  ├─ data/
+│  │  ├─ videos/              原始影片
+│  │  ├─ frames_5sec/         抽出的影格（4K jpg）
+│  │  ├─ annotations/         LabelMe JSON
+│  │  ├─ labels_5sec_obb/     YOLO-OBB 標籤（txt）
+│  │  ├─ Inference_5sec/      推論用影格
+│  │  ├─ yolo_obb_dataset/    訓練用 images/labels + data.yaml
+│  │  └─ archive/             舊資料集與壓縮檔
+│  ├─ models/
+│  │  ├─ obb/best.pt          正式 OBB 權重
+│  │  ├─ legacy_yolo_detect/  舊軸對齊偵測權重（對照）
+│  │  └─ legacy_deeplab/      舊語意分割權重（對照）
+│  ├─ outputs_1/、outputs_all/ 推論結果
+│  └─ legacy/                 舊程式（deeplab / yolo_detect）
 ├─ android/                Android App 專案（NCNN，Java + JNI + C++）
-├─ legacy/                 舊程式（deeplab / yolo_detect）
+├─ ground_station/         地面站控制與模擬飛控腳本
 ├─ UserManual.md           完整操作流程
 ```
 
 ## 快速開始
 
 ```powershell
-python src\extract_frames.py
-python src\labelme_to_obb.py
-python src\check_data.py
-python src\prepare_dataset.py
-python src\train.py
-python src\predict.py --checkpoint models\obb\best.pt --dir data\Inference_5sec --out outputs --class-thr net=0.35
+python pipeline\src\extract_frames.py
+python pipeline\src\labelme_to_obb.py
+python pipeline\src\check_data.py
+python pipeline\src\prepare_dataset.py
+python pipeline\src\train.py
+python pipeline\src\predict.py --checkpoint pipeline\models\obb\best.pt --dir pipeline\data\Inference_5sec --out pipeline\outputs --class-thr net=0.35
 ```
 
 > 快速篩選**預設開啟**：1/8 解碼 + 480 判斷；沒有物件就跳過，且不寫任何檔案。
@@ -76,12 +78,12 @@ python src\predict.py --checkpoint models\obb\best.pt --dir data\Inference_5sec 
 
 ## Android 端（NCNN）
 
-把訓練好的 `models\obb\best.pt` 轉成 NCNN 模型後，以 **Java + JNI + C++** 在手機本機執行，不需要連網或 Python。
+把訓練好的 `pipeline\models\obb\best.pt` 轉成 NCNN 模型後，以 **Java + JNI + C++** 在手機本機執行，不需要連網或 Python。
 
 - 套件名稱：`com.ocean.segmentation`
 - 架構：`arm64-v8a`（實機）＋ `x86_64`（模擬器）
 - 模型：`ocean_gate_224`（MobileNetV3-Small 純海分類器，224×224，NCNN FP16 約 3MB）與 `full_1280`（YOLO11n-OBB 完整推論 1280×1280），放在 `android\app\src\main\assets\`
-- 推論流程：先解碼小圖跑分類器，有物件機率高於門檻才解 1280 圖跑完整 OBB 推論並畫旋轉框；分類器訓練/匯出程式見 `src\train_ocean_classifier.py`、`src\export_ocean_classifier.py`
+- 推論流程：先解碼小圖跑分類器，有物件機率高於門檻才解 1280 圖跑完整 OBB 推論並畫旋轉框；分類器訓練/匯出程式見 `pipeline\src\train_ocean_classifier.py`、`pipeline\src\export_ocean_classifier.py`
 
 ### 需求
 
@@ -126,7 +128,7 @@ adb install -r android\app\build\outputs\apk\debug\app-debug.apk
 - `UserManual.md`：從抽幀、標註、轉 OBB 標籤、訓練到推論的完整步驟
 - `程式導讀.md`：七個程式的用途與閱讀順序
 
-> `.gitignore` 排除了 `*.md`、資料、權重與 `legacy\`，這些內容只留在本機。
+> `.gitignore` 排除了 `*.md`、資料、權重與 `pipeline\legacy\`，這些內容只留在本機。
 
 ┌───────────────────────┬────────────────┐
 │       原始尺寸        │ 完整推論用的圖 │

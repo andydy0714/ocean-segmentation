@@ -12,6 +12,7 @@ import android.widget.TextView;
 /** 設定頁面：進入「自動辨識設定」與「自動拍照設定」子頁面。 */
 public class SettingsActivity extends Activity {
 
+    // 建立設定首頁，列出自動辨識、自動拍照與相機拍照設定入口。
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -92,6 +93,7 @@ public class SettingsActivity extends Activity {
         row.addView(arrow);
 
         row.setOnClickListener(new View.OnClickListener() {
+            // 點擊設定項目時開啟對應設定頁。
             @Override
             public void onClick(View v) {
                 startActivity(new Intent(SettingsActivity.this, targetActivity));

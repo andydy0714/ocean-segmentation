@@ -28,6 +28,7 @@ public class ViewerActivity extends Activity {
     private ImagePagerAdapter adapter;
     private TextView counter;
 
+    // 建立圖片檢視頁（ViewPager2、頁碼與左右滑動切換）。
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -82,6 +83,7 @@ public class ViewerActivity extends Activity {
         pager.setAdapter(adapter);
         pager.setCurrentItem(index, false);
         pager.registerOnPageChangeCallback(new ViewPager2.OnPageChangeCallback() {
+            // 切換圖片頁時更新頁碼顯示。
             @Override
             public void onPageSelected(int position) {
                 index = position;
@@ -96,10 +98,12 @@ public class ViewerActivity extends Activity {
         updateCounter();
     }
 
+    // 將 dp 轉換成像素值。
     private int dp(int value) {
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
+    // 更新目前張數/總張數文字。
     private void updateCounter() {
         if (paths.isEmpty()) {
             counter.setText("0 / 0");
@@ -108,11 +112,13 @@ public class ViewerActivity extends Activity {
         }
     }
 
+    // 螢幕旋轉或設定變更時重新套用版面。
     @Override
     public void onConfigurationChanged(@NonNull Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         // 螢幕方向改變後重新適配目前頁面
         pager.post(new Runnable() {
+            // 延遲將 ViewPager2 滑動到指定圖片位置。
             @Override
             public void run() {
                 adapter.notifyDataSetChanged();

@@ -35,6 +35,7 @@ DEFAULT_RANGES = [
 
 # 抽出單一影片指定時間區段的純海影格，同時建立空的 LabelMe JSON
 def extract_range(video_path, start, end, interval, frames_dir, ann_dir):
+    """從指定影片的起訖秒數區間依間隔抽取純海影格並寫入 LabelMe 空標註。"""
     # 開啟影片並準備依時間區段逐張取樣
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
@@ -92,6 +93,7 @@ def extract_range(video_path, start, end, interval, frames_dir, ann_dir):
 
 # 主程式：解析命令列參數後執行一或多個純海區段抽幀
 def main():
+    """主程式：處理單一影片區段或預設的多個純海區段。"""
     # 解析要抽幀的影片區段（或使用預設確認過的純海區段）
     ap = argparse.ArgumentParser()
     ap.add_argument("--video", help="單一影片檔")

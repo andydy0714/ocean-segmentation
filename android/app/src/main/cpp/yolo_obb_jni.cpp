@@ -25,7 +25,6 @@ size_t __hash_memory(const void* ptr, size_t len) noexcept {
 }
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -64,12 +63,14 @@ struct Box {
     float ax1, ay1, ax2, ay2;
 };
 
+// 將模型輸出轉為 0~1 機率：若已是 sigmoid 輸出則直接回傳，否則視為 logit 再做 sigmoid
 static inline float probability(float v) {
     // 模型通常已輸出 sigmoid 後的 0~1；若收到的是 logits 則再轉一次
     if (v >= 0.0f && v <= 1.0f) return v;
     return 1.0f / (1.0f + expf(-v));
 }
 
+// 依輸出的維度排列推算候選 anchor 數量（每個 anchor 有 4 框參數 + 5 類別 + 1 角度 = 10 通道）
 static int anchor_count(const ncnn::Mat& out) {
     if (out.dims == 2) {
         if (out.h == 10) return out.w;
@@ -84,6 +85,7 @@ static int anchor_count(const ncnn::Mat& out) {
     return out.w * out.h;
 }
 
+// 從不同記憶體排列的模型輸出取出第 i 個 anchor、第 ch 個通道的值
 static float out_get(const ncnn::Mat& out, int ch, int i) {
     // ch = 0..9（4 個框參數、5 個類別、1 個角度）
     if (out.dims == 2) {
@@ -97,7 +99,9 @@ static float out_get(const ncnn::Mat& out, int ch, int i) {
     return 0.0f;
 }
 
+// OBB 完整模型前處理：等比縮放並置中 padding 成 target×target，回傳 RGBA→RGB、0~1 正規化後的 ncnn::Mat
 static ncnn::Mat preprocess(JNIEnv* env, jobject bitmap, int target, Letterbox& lb) {
+    // 先檢查 Bitmap 格式與尺寸，取得像素記憶體位址
     AndroidBitmapInfo info;
     if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS) {
         return ncnn::Mat();
@@ -115,6 +119,7 @@ static ncnn::Mat preprocess(JNIEnv* env, jobject bitmap, int target, Letterbox& 
     int h = static_cast<int>(info.height);
     const unsigned char* src = static_cast<const unsigned char*>(pixels);
 
+    // 若 Bitmap 每列有對齊 padding，先複製成緊密排列的 RGBA 資料
     std::vector<unsigned char> tight;
     if (info.stride != static_cast<uint32_t>(w * 4)) {
         tight.resize(static_cast<size_t>(w) * h * 4);
@@ -126,6 +131,7 @@ static ncnn::Mat preprocess(JNIEnv* env, jobject bitmap, int target, Letterbox& 
         src = tight.data();
     }
 
+    // 計算 letterbox 縮放比例、縮放後寬高與置中 padding 偏移
     lb.scale = std::min(static_cast<float>(target) / w, static_cast<float>(target) / h);
     lb.rw = static_cast<int>(roundf(w * lb.scale));
     lb.rh = static_cast<int>(roundf(h * lb.scale));
@@ -154,6 +160,7 @@ static ncnn::Mat preprocess(JNIEnv* env, jobject bitmap, int target, Letterbox& 
         return in;
     }
 
+    // 一般情況：先縮放成 RGB 浮點影像，再轉為 0~1 正規化
     ncnn::Mat resized = ncnn::Mat::from_pixels_resize(
         src, ncnn::Mat::PIXEL_RGBA2RGB, w, h, lb.rw, lb.rh);
     AndroidBitmap_unlockPixels(env, bitmap);
@@ -161,6 +168,7 @@ static ncnn::Mat preprocess(JNIEnv* env, jobject bitmap, int target, Letterbox& 
     float norm[3] = {1.0f / 255.0f, 1.0f / 255.0f, 1.0f / 255.0f};
     resized.substract_mean_normalize(nullptr, norm);
 
+    // 以灰色 114/255 填滿 letterbox，再把縮放後的圖片貼到置中位置
     ncnn::Mat in(target, target, 3);
     in.fill(114.0f / 255.0f);
     for (int c = 0; c < 3; ++c) {
@@ -176,6 +184,7 @@ static ncnn::Mat preprocess(JNIEnv* env, jobject bitmap, int target, Letterbox& 
 // 純海分類器前處理：等比縮到 224×224 內、灰 114 padding、
 // ImageNet mean/std 正規化（需與 PC 訓練時的 letterbox 前處理一致）
 static ncnn::Mat preprocess_classifier(JNIEnv* env, jobject bitmap, int target) {
+    // 檢查 Bitmap 格式與鎖定像素記憶體
     AndroidBitmapInfo info;
     if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS) {
         return ncnn::Mat();
@@ -192,6 +201,7 @@ static ncnn::Mat preprocess_classifier(JNIEnv* env, jobject bitmap, int target) 
     int h = static_cast<int>(info.height);
     const unsigned char* src = static_cast<const unsigned char*>(pixels);
 
+    // 若每列 stride 有額外 padding，複製為緊密排列的 RGBA 資料
     std::vector<unsigned char> tight;
     if (info.stride != static_cast<uint32_t>(w * 4)) {
         tight.resize(static_cast<size_t>(w) * h * 4);
@@ -203,12 +213,14 @@ static ncnn::Mat preprocess_classifier(JNIEnv* env, jobject bitmap, int target) 
         src = tight.data();
     }
 
+    // 計算等比縮放後的尺寸與置中 padding 位置
     float scale = std::min(static_cast<float>(target) / w, static_cast<float>(target) / h);
     int rw = static_cast<int>(roundf(w * scale));
     int rh = static_cast<int>(roundf(h * scale));
     int pad_x = (target - rw) / 2;
     int pad_y = (target - rh) / 2;
 
+    // 先縮放成 RGB，再放到灰色 padding 的 letterbox 中央
     ncnn::Mat resized = ncnn::Mat::from_pixels_resize(
         src, ncnn::Mat::PIXEL_RGBA2RGB, w, h, rw, rh);
     AndroidBitmap_unlockPixels(env, bitmap);
@@ -223,6 +235,7 @@ static ncnn::Mat preprocess_classifier(JNIEnv* env, jobject bitmap, int target) 
         }
     }
 
+    // ImageNet mean/std 正規化，與分類模型訓練設定一致
     const float mean_vals[3] = {0.485f * 255.f, 0.456f * 255.f, 0.406f * 255.f};
     const float norm_vals[3] = {
         1.0f / (0.229f * 255.f), 1.0f / (0.224f * 255.f), 1.0f / (0.225f * 255.f)};
@@ -230,6 +243,7 @@ static ncnn::Mat preprocess_classifier(JNIEnv* env, jobject bitmap, int target) 
     return in;
 }
 
+// 初始化 NCNN：設定 CPU/Vulkan 選項並載入純海分類器與 OBB 完整模型
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_ocean_segmentation_MainActivity_nativeInit(
         JNIEnv* env, jclass clazz, jobject asset_manager) {
@@ -251,6 +265,7 @@ Java_com_ocean_segmentation_MainActivity_nativeInit(
     bool fp16 = ncnn::cpu_support_arm_asimdhp() || ncnn::cpu_support_x86_f16c();
 
     // 嘗試啟用 Vulkan GPU：分類器只有 ~2ms 留在 CPU，只有 OBB 完整模型放 GPU
+    // 建立 GPU instance 並確認是否有可用的 Vulkan 裝置
     bool use_vulkan = false;
     int gpu_count = 0;
     int gpu_ret = ncnn::create_gpu_instance();
@@ -259,6 +274,7 @@ Java_com_ocean_segmentation_MainActivity_nativeInit(
         use_vulkan = gpu_count > 0;
     }
 
+    // 套用執行緒數、Vulkan 與 FP16 計算選項到兩個模型
     g_gate.opt.num_threads = threads;
     g_full.opt.num_threads = threads;
     g_gate.opt.use_vulkan_compute = false;
@@ -280,6 +296,7 @@ Java_com_ocean_segmentation_MainActivity_nativeInit(
         LOGI("vulkan gpu: %s", ncnn::get_gpu_info(ncnn::get_default_gpu_index()).device_name());
     }
 
+    // 從 assets 載入分類器與 OBB 模型的 param/bin，任一載入失敗即初始化失敗
     int r1 = g_gate.load_param(mgr, "ocean_gate_224/model.ncnn.param");
     int r2 = g_gate.load_model(mgr, "ocean_gate_224/model.ncnn.bin");
     int r3 = g_full.load_param(mgr, "full_1280/model.ncnn.param");
@@ -287,29 +304,8 @@ Java_com_ocean_segmentation_MainActivity_nativeInit(
     LOGI("load gate(classifier) %d/%d full %d/%d", r1, r2, r3, r4);
     if (r1 != 0 || r2 != 0 || r3 != 0 || r4 != 0) return JNI_FALSE;
 
-    // 啟動時先用空白輸入跑一次 GPU 暖機，避免第一張實際圖片多花 shader/pipeline 編譯時間。
-    // 軟體 Vulkan（模擬器 SwiftShader）會非常慢，直接略過。
-    if (use_vulkan) {
-        const char* gpu_name = ncnn::get_gpu_info(ncnn::get_default_gpu_index()).device_name();
-        bool software_gpu = gpu_name != nullptr
-                && (strstr(gpu_name, "SwiftShader") != nullptr
-                    || strstr(gpu_name, "llvmpipe") != nullptr
-                    || strstr(gpu_name, "Goldfish") != nullptr);
-        if (!software_gpu) {
-            auto t0 = std::chrono::steady_clock::now();
-            ncnn::Mat dummy(FULL_SIZE, FULL_SIZE, 3);
-            dummy.fill(0.0f);
-            ncnn::Extractor ex = g_full.create_extractor();
-            ex.input("in0", dummy);
-            ncnn::Mat out;
-            int wr = ex.extract("out0", out);
-            auto t1 = std::chrono::steady_clock::now();
-            long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
-            LOGI("gpu warmup ret=%d time=%lldms", wr, ms);
-        } else {
-            LOGI("gpu warmup skipped (software gpu)");
-        }
-    }
+    // GPU 暖機已移除：啟動時不再先用 1280x1280 空白輸入跑一次推論，
+    // 讓 App 開啟速度更快；第一次實際推論時才建立 Vulkan pipeline。
     return JNI_TRUE;
 }
 
@@ -317,15 +313,18 @@ Java_com_ocean_segmentation_MainActivity_nativeInit(
 extern "C" JNIEXPORT jfloat JNICALL
 Java_com_ocean_segmentation_MainActivity_nativeGate(
         JNIEnv* env, jclass clazz, jobject bitmap) {
+    // 前處理輸入圖片；失敗時回傳 -1 讓 Java 端走完整推論
     ncnn::Mat in = preprocess_classifier(env, bitmap, GATE_SIZE);
     if (in.empty()) return -1.0f;
 
+    // 執行分類器取得單一 logit 輸出
     ncnn::Extractor ex = g_gate.create_extractor();
     ex.input("in0", in);
     ncnn::Mat out;
     if (ex.extract("out0", out) != 0) return -1.0f;
     if (out.data == nullptr) return -1.0f;
 
+    // 將 logit 經 sigmoid 轉成「有物件」機率
     float logit = static_cast<const float*>(out.data)[0];
     float prob = 1.0f / (1.0f + expf(-logit));
     return prob;
@@ -339,6 +338,7 @@ struct Pt {
     float y;
 };
 
+// 以鞋帶公式計算多邊形面積
 static float poly_area(const std::vector<Pt>& p) {
     float a = 0.0f;
     for (size_t i = 0; i < p.size(); ++i) {
@@ -349,6 +349,7 @@ static float poly_area(const std::vector<Pt>& p) {
     return fabsf(a) * 0.5f;
 }
 
+// 把旋轉框四個頂點轉成逆時針順序的多邊形，供 IoU 裁切計算使用
 static std::vector<Pt> box_poly(const Box& b) {
     std::vector<Pt> p(4);
     for (int i = 0; i < 4; ++i) {
@@ -364,12 +365,14 @@ static std::vector<Pt> box_poly(const Box& b) {
     return p;
 }
 
+// 判斷點 p 位於有向線段 a→b 的左側（正值）或右側（負值）
 static inline float edge_side(const Pt& a, const Pt& b, const Pt& p) {
     return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
 }
 
 // Sutherland-Hodgman：用 clip 凸多邊形的每條邊裁切 subject 凸多邊形
 static std::vector<Pt> clip_polygon(std::vector<Pt> subject, const std::vector<Pt>& clip) {
+    // 逐邊裁切：保留位於裁切邊內側與邊界交點的頂點
     for (size_t i = 0; i < clip.size() && !subject.empty(); ++i) {
         const Pt& a = clip[i];
         const Pt& b = clip[(i + 1) % clip.size()];
@@ -382,6 +385,7 @@ static std::vector<Pt> clip_polygon(std::vector<Pt> subject, const std::vector<P
             float d_prev = edge_side(a, b, prev);
             bool cur_in = d_cur >= 0.0f;
             bool prev_in = d_prev >= 0.0f;
+            // 邊界穿越時計算交集點並插入多邊形
             if (cur_in != prev_in) {
                 float denom = d_prev - d_cur;
                 float t = fabsf(denom) > 1e-12f ? d_prev / denom : 0.0f;
@@ -398,6 +402,7 @@ static std::vector<Pt> clip_polygon(std::vector<Pt> subject, const std::vector<P
 
 // 旋轉框（四邊形）實際 IoU，避免軸對齊外框誤判重疊
 static float polygon_iou(const Box& a, const Box& b) {
+    // 先求兩多邊形面積，再以交集/聯集計算 IoU
     std::vector<Pt> pa = box_poly(a);
     std::vector<Pt> pb = box_poly(b);
     float area_a = poly_area(pa);
@@ -410,9 +415,11 @@ static float polygon_iou(const Box& a, const Box& b) {
     return uni > 0.0f ? inter_area / uni : 0.0f;
 }
 
+// OBB 完整偵測：前處理→NCNN 推論→解碼旋轉框→同類別多邊形 NMS→輸出 JSON 字串
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_ocean_segmentation_MainActivity_nativeDetect(
         JNIEnv* env, jclass clazz, jobject bitmap) {
+    // 取得原圖寬高；失敗時回傳空結果與錯誤原因
     AndroidBitmapInfo info;
     if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS) {
         return env->NewStringUTF("{\"objects\":[],\"error\":\"bitmap\"}");
@@ -420,12 +427,14 @@ Java_com_ocean_segmentation_MainActivity_nativeDetect(
     int orig_w = static_cast<int>(info.width);
     int orig_h = static_cast<int>(info.height);
 
+    // 前處理成 1280×1280 letterbox 輸入
     Letterbox lb;
     ncnn::Mat in = preprocess(env, bitmap, FULL_SIZE, lb);
     if (in.empty()) {
         return env->NewStringUTF("{\"objects\":[],\"error\":\"preprocess\"}");
     }
 
+    // 執行 OBB 模型推論並取得原始輸出張量
     ncnn::Extractor ex = g_full.create_extractor();
     ex.input("in0", in);
     ncnn::Mat out;
@@ -433,6 +442,7 @@ Java_com_ocean_segmentation_MainActivity_nativeDetect(
         return env->NewStringUTF("{\"objects\":[],\"error\":\"extract\"}");
     }
 
+    // 逐一解析每個 anchor：選出最高分類分數，低於門檻即略過
     int n = anchor_count(out);
     std::vector<Box> boxes;
     boxes.reserve(128);
@@ -449,6 +459,7 @@ Java_com_ocean_segmentation_MainActivity_nativeDetect(
         }
         if (best_score < CLASS_THRESHOLDS[best_cls]) continue;
 
+        // 取出中心點、寬高與角度，換算旋轉框四個頂點（模型輸入座標）
         float cx = out_get(out, 0, i);
         float cy = out_get(out, 1, i);
         float w = out_get(out, 2, i);
@@ -467,6 +478,7 @@ Java_com_ocean_segmentation_MainActivity_nativeDetect(
         float px[4] = {cx + vx1 + vx2, cx - vx1 + vx2, cx - vx1 - vx2, cx + vx1 - vx2};
         float py[4] = {cy + vy1 + vy2, cy - vy1 + vy2, cy - vy1 - vy2, cy + vy1 - vy2};
 
+        // 反向映射回原圖座標並限制在圖片範圍內，同時計算軸對齊外框
         Box b;
         b.cls = best_cls;
         b.score = best_score;
@@ -483,6 +495,7 @@ Java_com_ocean_segmentation_MainActivity_nativeDetect(
         boxes.push_back(b);
     }
 
+    // 依分數由高到低排序，再做同類別旋轉框 NMS（最多保留 100 個）
     std::sort(boxes.begin(), boxes.end(),
               [](const Box& a, const Box& b) { return a.score > b.score; });
 
@@ -501,6 +514,7 @@ Java_com_ocean_segmentation_MainActivity_nativeDetect(
         }
     }
 
+    // 將保留的偵測框序列化為 JSON 回傳給 Java 繪製與儲存
     std::string json = "{\"objects\":[";
     for (size_t i = 0; i < kept.size(); ++i) {
         const Box& b = kept[i];

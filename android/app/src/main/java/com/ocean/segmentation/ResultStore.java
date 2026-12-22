@@ -52,6 +52,7 @@ public class ResultStore {
                 .getBoolean(KEY_AUTO_RECOGNIZE, true);
     }
 
+    // 儲存是否啟用自動辨識。
     public static void setAutoRecognize(Context context, boolean enabled) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit().putBoolean(KEY_AUTO_RECOGNIZE, enabled).apply();
@@ -63,6 +64,7 @@ public class ResultStore {
                 .getBoolean(KEY_AUTO_SAVE, true);
     }
 
+    // 儲存辨識結果是否自動儲存。
     public static void setAutoSave(Context context, boolean enabled) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit().putBoolean(KEY_AUTO_SAVE, enabled).apply();
@@ -74,6 +76,7 @@ public class ResultStore {
                 .getBoolean(KEY_AUTO_CAPTURE_SAVE, true);
     }
 
+    // 儲存自動拍照照片是否自動儲存。
     public static void setAutoCaptureSave(Context context, boolean enabled) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit().putBoolean(KEY_AUTO_CAPTURE_SAVE, enabled).apply();
@@ -85,6 +88,7 @@ public class ResultStore {
                 .getInt(KEY_CAPTURE_INTERVAL, DEFAULT_CAPTURE_INTERVAL);
     }
 
+    // 儲存 Camera2 自動拍照間隔（秒）。
     public static void setCaptureInterval(Context context, int seconds) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit().putInt(KEY_CAPTURE_INTERVAL, seconds).apply();
@@ -96,11 +100,13 @@ public class ResultStore {
                 .getInt(KEY_CAPTURE_WIDTH, 0);
     }
 
+    // 讀取目前設定的自動拍照高度。
     public static int getCaptureHeight(Context context) {
         return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .getInt(KEY_CAPTURE_HEIGHT, 0);
     }
 
+    // 儲存自動拍照的目標寬高尺寸。
     public static void setCaptureSize(Context context, int width, int height) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit().putInt(KEY_CAPTURE_WIDTH, width)
@@ -113,6 +119,7 @@ public class ResultStore {
                 .getLong(KEY_CAPTURE_SHUTTER_NS, DEFAULT_CAPTURE_SHUTTER_NS);
     }
 
+    // 儲存自動拍照快門速度（奈秒）。
     public static void setCaptureShutterNs(Context context, long ns) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit().putLong(KEY_CAPTURE_SHUTTER_NS, ns).apply();
@@ -175,6 +182,7 @@ public class ResultStore {
         return listImagesIn(getAutoCaptureDir(context));
     }
 
+    // 列出目錄中的圖片檔並依時間排序。
     private static List<File> listImagesIn(File dir) {
         File[] files = dir.listFiles();
         List<File> result = new ArrayList<>();
@@ -186,6 +194,7 @@ public class ResultStore {
             }
         }
         Collections.sort(result, new Comparator<File>() {
+            // 依檔案最後修改時間比較（新到舊）。
             @Override
             public int compare(File a, File b) {
                 return b.getName().compareTo(a.getName());

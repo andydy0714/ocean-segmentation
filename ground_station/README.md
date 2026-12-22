@@ -32,3 +32,67 @@ adb forward tcp:5760 tcp:5760
 - 與飛控連線（USB serial / UART / UDP）
 - 地面站指令橋接（地面站 → 飛控 → 手機）
 - 飛行狀態讀取（高度、速度、GPS）與條件觸發拍照
+
+核心檔案如下：
+
+Python MAVLink 核心
+
+- android/app/src/main/python/ocean_app/mavlink_bridge.py
+  - MAVLink v1/v2 封包解析與編碼
+  - MavlinkServer：手機 TCP 5760 server（電腦模擬飛控/地面站用）
+  - StreamMavlinkParser：USB serial 與 TCP client 共用的串流解析器
+  - 接收 HEARTBEAT、GLOBAL_POSITION_INT、COMMAND_LONG
+  - 判斷 armed、相對高度 relative_alt
+  - 收到飛控 heartbeat 後送 REQUEST_DATA_STREAM
+  - 回 HEARTBEAT、COMMAND_ACK、STATUSTEXT
+  - start_fc_tcp_client()：連 SITL / 網路飛控
+  - usb_feed_hex() / usb_take_tx_hex()：給 USB serial 的 bytes 進出口
+- android/app/src/main/python/ocean_app/flight_controller.py
+  - 飛控狀態機：
+    - armed=true 解鎖電機 → 開始飛行計時
+    - 經過「起飛多久開始拍照」設定 → 自動開始拍照
+    - armed=false 上鎖，或飛過後高度 ≤ 0.5m → 停止拍照
+    - 5 秒沒收到飛控 MAVLink 訊息 → 自動停止拍照
+  - 控制 onCaptureStart / onCaptureStop callback
+- android/app/src/main/python/ocean_app/settings.py
+  - 讀寫拍照間隔、起飛後延遲、設定值，供飛行控制使用
+
+Java Android 外殼 / 傳輸層
+
+- android/app/src/main/java/com/ocean/segmentation/UsbSerialBridge.java
+  - USB OTG 接真飛控的 USB CDC / USB-to-UART 轉接器
+  - USB 權限請求、開啟序列埠（預設 baud 57600，可用 fc_serial_baud 設定）
+  - 讀取 bytes → 轉 hex → 交給 Python usb_feed_hex()
+  - Python 要送出的 TX bytes → 透過 USB 寫回飛控
+- android/app/src/main/java/com/ocean/segmentation/CaptureAccessibilityService.java
+  - 啟動 Python MAVLink server
+  - 啟動 UsbSerialBridge
+  - 設定 FC TCP client（模擬器自動 10.0.2.2:5760，或 files/fc_tcp.txt / fc_tcp_host prefs）
+  - 收到 Python 的 onCaptureStart / onCaptureStop 後控制拍照開始/停止
+  - 定期把目前狀態 publish 給 Python MAVLink server
+- android/app/src/main/java/com/ocean/segmentation/PyBridge.java
+  - Java → Python 的橋接方法：
+    - startMavlink / stopMavlink
+    - startFcTcpClient / stopFcTcpClient
+    - usbSerialFeedHex / usbSerialTakeTxHex
+    - publishMavlinkStatus / setCaptureRunning
+- android/app/src/main/java/com/ocean/segmentation/MavlinkEvents.java
+  - Python 飛控控制器回呼 Java 的介面：onCaptureStart(String reason)、onCaptureStop(String reason)
+- android/app/src/main/java/com/ocean/segmentation/CaptureConfig.java
+  - 設定常數與 Python settings 的薄代理（拍照間隔、起飛延遲等）
+
+測試 / 模擬工具（不是真飛控主路徑）
+
+- ground_station/ground_station_camera_control.py：電腦用 pymavlink 控制手機 start/stop/status
+- ground_station/simulated_flight_controller.py：電腦模擬飛控送 HEARTBEAT/高度
+- ground_station/README.md：使用說明與連線方式
+
+實際資料流
+
+真飛控 USB/UART
+  → UsbSerialBridge.java（USB Host serial 讀寫）
+  → PyBridge.usbSerialFeedHex()
+  → ocean_app/mavlink_bridge.py StreamMavlinkParser
+  → ocean_app/flight_controller.py 判定 armed / 高度 / 延遲
+  → MavlinkEvents.onCaptureStart / onCaptureStop
+  → CaptureAccessibilityService 開始 / 停止「相機拍照」

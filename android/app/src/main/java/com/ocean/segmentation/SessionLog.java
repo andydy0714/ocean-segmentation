@@ -16,9 +16,11 @@ public final class SessionLog {
     private static final String TAG = "AutoCapture50MP";
     private static final long MAX_LOG_BYTES = 2L * 1024L * 1024L;
 
+    // 工具類別建構子（禁止實例化）。
     private SessionLog() {
     }
 
+    // 同時輸出到 logcat 與 App 專屬 capture_log.txt（自動裁切過大檔案）。
     public static void log(Context context, String message) {
         Log.i(TAG, message);
         if (context == null) return;

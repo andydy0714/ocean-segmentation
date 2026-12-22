@@ -23,6 +23,7 @@ from config import (
 
 # 主程式：解析訓練參數、訓練 YOLO-OBB 並複製最佳權重
 def main():
+    """主程式：解析訓練參數、呼叫 Ultralytics 訓練並複製最佳權重。"""
     # 解析訓練參數
     ap = argparse.ArgumentParser()
     ap.add_argument("--data", default=str(YOLO_DATASET_DIR / "data.yaml"))

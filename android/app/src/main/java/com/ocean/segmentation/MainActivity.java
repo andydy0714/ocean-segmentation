@@ -90,13 +90,12 @@ public class MainActivity extends Activity {
 
     // 主頁歷史圖片（prev_image），新的在最左邊
     private final List<File> history = new ArrayList<>();
-    // 暫時顯示圖片（例如純海篩選結果）對應的耗時文字
-    private String tempTiming;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private AutoCaptureManager captureManager;
     private boolean capturing = false;
 
+    // 建立主畫面：標題列、預覽滑動區、底部按鈕區與事件監聽。
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -114,6 +113,7 @@ public class MainActivity extends Activity {
         // 拍照圖庫（自動拍照原圖），放在辨識結果左邊
         View captureGalleryBtn = makeIconButton("拍照圖庫", R.drawable.ic_camera,
                 new View.OnClickListener() {
+                    // 開啟拍照圖庫（自動拍照原圖）。
                     @Override
                     public void onClick(View v) {
                         if (!capturing) {
@@ -127,6 +127,7 @@ public class MainActivity extends Activity {
 
         View galleryBtn = makeIconButton("辨識結果", R.drawable.ic_gallery,
                 new View.OnClickListener() {
+                    // 開啟辨識結果圖庫。
                     @Override
                     public void onClick(View v) {
                         if (!capturing) {
@@ -141,6 +142,7 @@ public class MainActivity extends Activity {
 
         View settingsBtn = makeIconButton("設定", R.drawable.ic_settings,
                 new View.OnClickListener() {
+                    // 開啟設定頁。
                     @Override
                     public void onClick(View v) {
                         if (!capturing) {
@@ -167,6 +169,7 @@ public class MainActivity extends Activity {
         previewPager.setAdapter(previewAdapter);
         // 左右滑動切換圖片時，上方耗時訊息同步換成該張圖片對應的耗時
         previewPager.registerOnPageChangeCallback(new ViewPager2.OnPageChangeCallback() {
+            // 滑動預覽頁時同步更新上方耗時文字。
             @Override
             public void onPageSelected(int position) {
                 updateTimingForPosition(position);
@@ -287,6 +290,7 @@ public class MainActivity extends Activity {
 
         // 選擇圖片：使用 Samsung 相簿（MediaStore）
         pickButton.setOnClickListener(new View.OnClickListener() {
+            // 選擇圖片按鈕：停止相機拍照並開啟選圖器。
             @Override
             public void onClick(View v) {
                 lightHaptic(v);
@@ -298,6 +302,7 @@ public class MainActivity extends Activity {
 
         // 自動拍照按鈕：按一下開始，再按一下結束
         autoButton.setOnClickListener(new View.OnClickListener() {
+            // 自動拍照按鈕：切換開始/停止。
             @Override
             public void onClick(View v) {
                 lightHaptic(v);
@@ -312,6 +317,7 @@ public class MainActivity extends Activity {
 
         // 相機拍照按鈕：權限不足先顯示權限頁；權限齊全按一下開始、再按一下停止
         stockCaptureButton.setOnClickListener(new View.OnClickListener() {
+            // 相機拍照按鈕：權限不足顯示提示，否則切換開始/停止。
             @Override
             public void onClick(View v) {
                 lightHaptic(v);
@@ -349,6 +355,7 @@ public class MainActivity extends Activity {
         }
     }
 
+    // 將 dp 單位轉換為目前螢幕密度的像素值。
     private int dp(int value) {
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
@@ -385,11 +392,13 @@ public class MainActivity extends Activity {
         return column;
     }
 
+    // 螢幕設定變更時更新版面狀態。
     @Override
     public void onConfigurationChanged(android.content.res.Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
     }
 
+    // 回到主頁時更新相機拍照按鈕與權限對話框狀態。
     @Override
     protected void onResume() {
         super.onResume();
@@ -399,6 +408,7 @@ public class MainActivity extends Activity {
 
     // ---------- 相機拍照（原廠相機 50MP 專業模式自動化） ----------
 
+    // 檢查 CaptureAccessibilityService 是否已在系統無障礙設定啟用。
     private boolean isStockAccessibilityEnabled() {
         try {
             AccessibilityManager am = (AccessibilityManager)
@@ -422,16 +432,19 @@ public class MainActivity extends Activity {
         return false;
     }
 
+    // 檢查相機拍照所需兩項權限（無障礙服務與所有檔案存取權）。
     private boolean hasStockCapturePermissions() {
         return isStockAccessibilityEnabled() && StorageManager.hasAllFilesPermission(this);
     }
 
+    // 依執行狀態更新相機拍照按鈕文字（相機拍照/停止相機拍照）。
     private void updateStockCaptureButton() {
         if (stockCaptureButton == null) return;
         boolean running = CaptureConfig.isRunning(this);
         stockCaptureButton.setText(running ? "停止相機拍照" : "相機拍照");
     }
 
+    // 顯示相機拍照權限提示對話框與兩個快捷設定按鈕。
     private void showStockPermissionDialog() {
         if (stockPermissionDialog != null && stockPermissionDialog.isShowing()) {
             updateStockPermissionDialog();
@@ -451,6 +464,7 @@ public class MainActivity extends Activity {
         accBtn.setText("開啟無障礙服務設定");
         accBtn.setAllCaps(false);
         accBtn.setOnClickListener(new View.OnClickListener() {
+            // 開啟系統無障礙服務設定。
             @Override
             public void onClick(View v) {
                 startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
@@ -468,6 +482,7 @@ public class MainActivity extends Activity {
         filesBtn.setText("開啟所有檔案存取權設定");
         filesBtn.setAllCaps(false);
         filesBtn.setOnClickListener(new View.OnClickListener() {
+            // 開啟本 App 的所有檔案存取權設定。
             @Override
             public void onClick(View v) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -500,6 +515,7 @@ public class MainActivity extends Activity {
         stockPermissionDialog.show();
     }
 
+    // 重新整理權限對話框中兩項權限的勾叉狀態。
     private void refreshStockPermissionStatus() {
         if (stockAccStatusView == null || stockFilesStatusView == null) return;
         boolean acc = isStockAccessibilityEnabled();
@@ -508,6 +524,7 @@ public class MainActivity extends Activity {
         stockFilesStatusView.setText("所有檔案存取權：" + (files ? "✅ 已開啟" : "❌ 未開啟"));
     }
 
+    // 權限對話框顯示期間重新檢查，權限齊全時自動關閉。
     private void updateStockPermissionDialog() {
         if (stockPermissionDialog == null || !stockPermissionDialog.isShowing()) return;
         refreshStockPermissionStatus();
@@ -518,10 +535,17 @@ public class MainActivity extends Activity {
         }
     }
 
+    // 啟動無障礙服務的相機拍照動作並開啟 Samsung 原廠相機。
     private void startStockCapture() {
-        Intent svc = new Intent(this, CaptureAccessibilityService.class);
-        svc.setAction(CaptureAccessibilityService.ACTION_START);
-        startService(svc);
+        CaptureAccessibilityService service = CaptureAccessibilityService.getInstance();
+        if (service != null) {
+            // 服務已在執行時直接同步呼叫，避免 startService 非同步造成按鈕狀態落後
+            service.startCapture();
+        } else {
+            Intent svc = new Intent(this, CaptureAccessibilityService.class);
+            svc.setAction(CaptureAccessibilityService.ACTION_START);
+            startService(svc);
+        }
         if (!launchSamsungCamera()) {
             hintText.setText("無法開啟 Samsung 原廠相機");
             stopStockCapture();
@@ -529,16 +553,28 @@ public class MainActivity extends Activity {
         }
         hintText.setText("相機拍照中...（返回此頁再按一次可停止）");
         updateStockCaptureButton();
+        // 若服務尚未連線，稍後再刷新一次按鈕狀態
+        mainHandler.postDelayed(this::updateStockCaptureButton, 300L);
     }
 
+    // 傳送停止指令給無障礙服務並更新按鈕與提示文字。
     private void stopStockCapture() {
-        Intent svc = new Intent(this, CaptureAccessibilityService.class);
-        svc.setAction(CaptureAccessibilityService.ACTION_STOP);
-        startService(svc);
+        CaptureAccessibilityService service = CaptureAccessibilityService.getInstance();
+        if (service != null) {
+            // 服務已在執行時直接同步停止並立即關閉相機，不留下任何延遲工作
+            service.stopCapture("手動停止");
+        } else {
+            Intent svc = new Intent(this, CaptureAccessibilityService.class);
+            svc.setAction(CaptureAccessibilityService.ACTION_STOP);
+            startService(svc);
+        }
         hintText.setText("已停止相機拍照");
         updateStockCaptureButton();
+        // 若透過 startService 通知既有服務，稍後再同步一次按鈕文字
+        mainHandler.postDelayed(this::updateStockCaptureButton, 300L);
     }
 
+    // 開啟 Samsung 原廠相機，失敗時記錄錯誤。
     private boolean launchSamsungCamera() {
         try {
             Intent launch = getPackageManager().getLaunchIntentForPackage(CaptureConfig.CAMERA_PKG);
@@ -558,6 +594,7 @@ public class MainActivity extends Activity {
         }
     }
 
+    // 主頁離開前景時停止前景自動拍照並釋放相機。
     @Override
     protected void onStop() {
         super.onStop();
@@ -567,6 +604,7 @@ public class MainActivity extends Activity {
         }
     }
 
+    // 釋放自動拍照管理器與主執行緒回呼。
     @Override
     protected void onDestroy() {
         super.onDestroy();
@@ -696,26 +734,11 @@ public class MainActivity extends Activity {
         reloadHistory(true);
     }
 
-    // 在主預覽區最前面顯示一張暫時的 Bitmap 與對應耗時（例如純海篩選結果）
-    private void showBitmapOnMain(Bitmap bitmap, String timing) {
-        tempTiming = timing;
-        previewAdapter.setTempBitmap(bitmap);
-        previewAdapter.notifyDataSetChanged();
-        previewPager.setCurrentItem(0, false);
-        updateTimingForPosition(0);
-    }
-
     // 依目前頁面位置更新上方耗時文字（滑動時同步對應）
     private void updateTimingForPosition(int position) {
         if (status == null) return;
-        int offset = previewAdapter.getTempOffset();
-        if (offset == 1 && position == 0) {
-            status.setText(tempTiming != null ? tempTiming : "無耗時資訊");
-            return;
-        }
-        int fileIndex = position - offset;
-        if (fileIndex >= 0 && fileIndex < history.size()) {
-            String timing = ResultStore.readTiming(history.get(fileIndex));
+        if (position >= 0 && position < history.size()) {
+            String timing = ResultStore.readTiming(history.get(position));
             status.setText(timing != null ? timing : "無耗時資訊");
         }
     }
@@ -731,6 +754,7 @@ public class MainActivity extends Activity {
         beginAutoCapture();
     }
 
+    // 處理相機權限請求結果：允許後開始自動拍照，拒絕則顯示提示。
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions,
                                            int[] grantResults) {
@@ -745,6 +769,7 @@ public class MainActivity extends Activity {
         }
     }
 
+    // 開始 Camera2 自動拍照並更新按鈕與進度顯示。
     private void beginAutoCapture() {
         if (capturing) return;
         capturing = true;
@@ -763,11 +788,13 @@ public class MainActivity extends Activity {
         hintText.setText("自動拍照中...（再按一下結束）");
 
         captureManager = new AutoCaptureManager(this, new AutoCaptureManager.Callback() {
+            // 收到自動拍照的 JPEG 後進行辨識流程。
             @Override
             public void onPhoto(byte[] jpeg) {
                 processCapturedJpeg(jpeg);
             }
 
+            // 自動拍照發生錯誤時停止拍照並顯示訊息。
             @Override
             public void onError(String message) {
                 stopAutoCapture();
@@ -890,8 +917,6 @@ public class MainActivity extends Activity {
         List<String> paths = new ArrayList<>();
         for (File f : history) paths.add(f.getAbsolutePath());
         previewAdapter.setPaths(paths);
-        previewAdapter.setTempBitmap(null);
-        tempTiming = null;
         previewAdapter.notifyDataSetChanged();
         if (history.isEmpty()) return;
         if (showNewest) {
@@ -906,12 +931,14 @@ public class MainActivity extends Activity {
     private static class PauseIconView extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
+        // 建立暫停圖示檢視。
         PauseIconView(Context context, int color) {
             super(context);
             paint.setColor(color);
             paint.setStyle(Paint.Style.FILL);
         }
 
+        // 繪製兩條垂直的暫停圖示線條。
         @Override
         protected void onDraw(Canvas canvas) {
             float w = getWidth();
@@ -930,6 +957,7 @@ public class MainActivity extends Activity {
         }
     }
 
+    // 解析偵測結果 JSON 計算物件數量。
     private int countObjects(String json) {
         try {
             JSONArray objects = new JSONObject(json).optJSONArray("objects");
@@ -939,6 +967,7 @@ public class MainActivity extends Activity {
         }
     }
 
+    // 依物件類別名稱回傳對應的標框顏色。
     private int colorFor(String name) {
         switch (name) {
             case "fish": return Color.parseColor("#D4FFD4");
@@ -948,6 +977,7 @@ public class MainActivity extends Activity {
         }
     }
 
+    // 在圖片上繪製旋轉物件框與類別標籤。
     private Bitmap drawOverlay(Bitmap base, String json) {
         Bitmap out = base.copy(Bitmap.Config.ARGB_8888, true);
         Canvas canvas = new Canvas(out);
@@ -1036,12 +1066,14 @@ public class MainActivity extends Activity {
         long readMs = 0;
     }
 
+    // 從位元組陣列讀取 16 位元整數（可選大小端）。
     private static int readU16(byte[] b, int off, boolean little) {
         int b0 = b[off] & 0xFF;
         int b1 = b[off + 1] & 0xFF;
         return little ? (b0 | (b1 << 8)) : ((b0 << 8) | b1);
     }
 
+    // 從位元組陣列讀取 32 位元整數（可選大小端）。
     private static int readU32(byte[] b, int off, boolean little) {
         long b0 = b[off] & 0xFFL;
         long b1 = b[off + 1] & 0xFFL;
@@ -1155,6 +1187,7 @@ public class MainActivity extends Activity {
         return bmp;
     }
 
+    // 從輸入串流完整讀取指定長度的位元組。
     private static boolean readFully(InputStream in, byte[] buf, int len) throws IOException {
         int off = 0;
         while (off < len) {
@@ -1165,6 +1198,7 @@ public class MainActivity extends Activity {
         return true;
     }
 
+    // 從輸入串流跳過指定長度的位元組。
     private static boolean skipFully(InputStream in, int len, byte[] tmp) throws IOException {
         while (len > 0) {
             int want = Math.min(len, tmp.length);

@@ -52,6 +52,20 @@ public class CaptureAccessibilityService extends AccessibilityService {
     private static final long LOOP_TICK_MS = 200L;
     private static final long POLL_INTERVAL_MS = 400L;
 
+    // 目前執行中的服務實例，讓 MainActivity 可直接同步呼叫開始/停止，避免 startService 非同步造成狀態不同步
+    private static volatile CaptureAccessibilityService instance;
+
+    // 取得目前執行中的無障礙服務（尚未建立時回傳 null）。
+    public static CaptureAccessibilityService getInstance() {
+        return instance;
+    }
+
+    // 檢查無障礙服務是否已建立且完成系統連線。
+    public static boolean isServiceConnected() {
+        CaptureAccessibilityService svc = instance;
+        return svc != null && svc.connected;
+    }
+
     private static class PendingCapture {
         long clickTime;
         List<File> candidates;
@@ -91,9 +105,11 @@ public class CaptureAccessibilityService extends AccessibilityService {
     private UsbSerialBridge usbSerialBridge;
     // Python MAVLink / 飛控 controller 回呼 Java 外殼
     private final MavlinkEvents mavlinkEvents = new MavlinkEvents() {
+        // 接收飛控/MAVLink 的開始拍照事件，轉交主執行緒處理。
         @Override
         public void onCaptureStart(final String reason) {
             mainHandler.post(new Runnable() {
+                // 在主執行緒啟動原廠相機自動拍照流程。
                 @Override
                 public void run() {
                     SessionLog.log(CaptureAccessibilityService.this,
@@ -103,9 +119,11 @@ public class CaptureAccessibilityService extends AccessibilityService {
             });
         }
 
+        // 接收飛控/MAVLink 的停止拍照事件，轉交主執行緒處理。
         @Override
         public void onCaptureStop(final String reason) {
             mainHandler.post(new Runnable() {
+                // 在主執行緒執行停止拍照流程。
                 @Override
                 public void run() {
                     SessionLog.log(CaptureAccessibilityService.this,
@@ -117,6 +135,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
     };
     private final Handler statusHandler = new Handler(Looper.getMainLooper());
     private final Runnable statusPublisher = new Runnable() {
+        // 定期回報 MAVLink 狀態並確認透明懸浮視窗存在。
         @Override
         public void run() {
             publishMavlinkStatus();
@@ -161,6 +180,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
         }
     }
 
+    // 移除用於 BALS 背景開啟相機豁免的透明懸浮視窗。
     private void removeOverlay() {
         try {
             if (overlayWindowManager != null && overlayView != null) {
@@ -172,9 +192,11 @@ public class CaptureAccessibilityService extends AccessibilityService {
         overlayView = null;
     }
 
+    // Service 建立時初始化執行緒、通知、MAVLink 與飛控傳輸。
     @Override
     public void onCreate() {
         super.onCreate();
+        instance = this;
         worker = Executors.newSingleThreadExecutor();
         createNotificationChannel();
         // 真正 MAVLink server 與飛控狀態判定在 Python ocean_app.mavlink_bridge
@@ -239,6 +261,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
         }
     }
 
+    // 判斷目前是否在 Android 模擬器上執行（用於預設 TCP 飛控位址）。
     private boolean isEmulator() {
         try {
             return Build.FINGERPRINT.startsWith("generic")
@@ -253,6 +276,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
         }
     }
 
+    // 由飛控/地面站觸發開始拍照：檢查權限、喚醒螢幕並啟動流程。
     private void startCaptureFromTrigger(String reason) {
         if (running) return;
         if (!StorageManager.hasAllFilesPermission(this)) {
@@ -264,6 +288,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
         startCapture();
         // 嘗試直接開啟原廠相機（若 MainActivity 在前台，背景啟動限制通常允許）
         mainHandler.postDelayed(new Runnable() {
+            // 延遲後若相機未在前景則開啟原廠相機。
             @Override
             public void run() {
                 if (running && !CameraUiHelper.isCameraForeground(
@@ -282,6 +307,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
                 CaptureConfig.getCaptureCount(this), !err.isEmpty());
     }
 
+    // 無障礙服務連線時註冊事件、啟動 MAVLink server 並恢復待命狀態。
     @Override
     protected void onServiceConnected() {
         super.onServiceConnected();
@@ -299,6 +325,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
         }
     }
 
+    // 處理主頁傳入的 ACTION_START / ACTION_STOP 指令。
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent != null ? intent.getAction() : null;
@@ -313,6 +340,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
         return START_NOT_STICKY;
     }
 
+    // 重設拍照狀態機的暫存欄位（背景、專業模式階段、計數器等）。
     private void resetRuntimeState() {
         pending.clear();
         pollInFlight = false;
@@ -330,6 +358,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
         lastSuccessAt = sessionStartAt;
     }
 
+    // 開始自動拍照：更新執行狀態、前景通知並啟動拍照迴圈。
     public void startCapture() {
         if (running) return;
         CaptureConfig.setRunning(this, true);
@@ -349,6 +378,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
         }
     }
 
+    // 停止自動拍照：更新狀態、取消通知、關閉相機並釋放 WakeLock。
     public void stopCapture(String reason) {
         boolean wasRunning = running;
         running = false;
@@ -381,6 +411,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
             }
         }
         mainHandler.postDelayed(new Runnable() {
+            // 關閉相機後再次嘗試返回並背景關閉相機。
             @Override
             public void run() {
                 if (CameraUiHelper.isCameraForeground(CaptureAccessibilityService.this)) {
@@ -390,6 +421,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
                     } catch (Exception ignored) {
                     }
                     mainHandler.postDelayed(new Runnable() {
+                        // 相機退到背景後殺掉相機背景程序。
                         @Override
                         public void run() {
                             killCameraBackground();
@@ -402,6 +434,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
         }, 600L);
     }
 
+    // 嚴重錯誤時強制停止拍照、記錄錯誤並顯示錯誤通知。
     private void fatalStop(String reason) {
         SessionLog.log(this, "FATAL STOP: " + reason);
         running = false;
@@ -442,6 +475,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
         }
     }
 
+    // 釋放喚醒螢幕的 WakeLock。
     private void releaseScreenWakeLock() {
         try {
             if (screenWakeLock != null && screenWakeLock.isHeld()) {
@@ -451,10 +485,12 @@ public class CaptureAccessibilityService extends AccessibilityService {
         }
     }
 
+    // 安排下一次拍照狀態機檢查（延遲 delayMs 毫秒）。
     private void scheduleLoop(long delayMs) {
         if (!running) return;
         final int gen = generation;
         mainHandler.postDelayed(new Runnable() {
+            // 延遲時間到後執行下一輪狀態機（只在同一個 generation 仍有效時）。
             @Override
             public void run() {
                 if (running && gen == generation) {
@@ -464,6 +500,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
         }, Math.max(0L, delayMs));
     }
 
+    // 拍照狀態機主迴圈：確認相機前景、專業模式、容量與快門時機。
     private void loopStep() {
         if (!running) return;
         if (CaptureConfig.isStoppedByUser(this)) {
@@ -583,10 +620,11 @@ public class CaptureAccessibilityService extends AccessibilityService {
         File dir = new File(camDirPath);
         SimpleDateFormat fmt = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US);
         pc.expectedLabel = fmt.format(new Date(wallTimeMs));
-        // Samsung 快門/存檔可能比點擊時間晚 1~3 秒，放寬檔名時間戳候選範圍
+        // Samsung 快門/存檔可能比點擊時間晚 1~3 秒，放寬檔名時間戳候選範圍；
+        // 專業模式若開啟 RAW 會輸出 .dng，也要納入辨識（優先取 JPEG）
         for (long offset = -3000L; offset <= 3000L; offset += 1000L) {
             String stem = fmt.format(new Date(wallTimeMs + offset));
-            for (String ext : new String[]{".jpg", ".jpeg"}) {
+            for (String ext : new String[]{".jpg", ".jpeg", ".dng"}) {
                 File f = new File(dir, stem + ext);
                 // 排除點擊前已存在的舊檔
                 if (!f.exists()) {
@@ -619,6 +657,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
         final java.util.HashSet<String> consumedSnapshot =
                 new java.util.HashSet<>(consumedPhotoPaths);
         worker.execute(new Runnable() {
+            // 在背景執行緒檢查候選照片檔案是否已由相機寫入。
             @Override
             public void run() {
                 PendingCapture foundPc = null;
@@ -637,6 +676,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
                 final PendingCapture resultPc = foundPc;
                 final File resultFile = foundFile;
                 mainHandler.post(new Runnable() {
+                    // 切回主執行緒確認檔案大小穩定，再交給 onPhotoSaved 處理。
                     @Override
                     public void run() {
                         pollInFlight = false;
@@ -658,6 +698,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
         });
     }
 
+    // 處理新拍到的照片：檢查 50MP、正規化 EXIF、登記容量並更新計數。
     private void onPhotoSaved(PendingCapture pc, File file) {
         String path = file.getAbsolutePath();
         int[] wh = PyBridge.storageReadSize(path);
@@ -822,11 +863,13 @@ public class CaptureAccessibilityService extends AccessibilityService {
             }
         }
         mainHandler.postDelayed(new Runnable() {
+            // 延遲後先殺掉相機背景程序，再重新開啟原廠相機。
             @Override
             public void run() {
                 if (!running) return;
                 killCameraBackground();
                 mainHandler.postDelayed(new Runnable() {
+                    // 500ms 後若仍在拍照就重新啟動原廠相機。
                     @Override
                     public void run() {
                         if (running) launchCamera();
@@ -850,6 +893,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
         }
     }
 
+    // 啟動 Samsung 原廠相機（使用 launch intent，失敗改用指定 Component）。
     private void launchCamera() {
         try {
             // 重新開啟相機後需要重新點「更多」→「專業」
@@ -872,6 +916,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
         }
     }
 
+    // 建立前景服務通知通道（Android O 以上）。
     private void createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationManager nm = (NotificationManager)
@@ -884,6 +929,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
         }
     }
 
+    // 檢查是否有通知權限可顯示前景/錯誤通知。
     private boolean canNotify() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
                 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
@@ -895,6 +941,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
         return nm != null && nm.areNotificationsEnabled();
     }
 
+    // 顯示「自動拍照中」的持續性前景通知。
     private void showOngoingNotification(String text) {
         if (!canNotify()) return;
         try {
@@ -932,6 +979,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
         }
     }
 
+    // 顯示拍照錯誤通知並附上原因。
     private void showErrorNotification(String message) {
         if (!canNotify()) return;
         try {
@@ -956,6 +1004,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
         }
     }
 
+    // 取消正在顯示的拍照通知。
     private void cancelOngoingNotification() {
         try {
             NotificationManager nm = (NotificationManager)
@@ -965,14 +1014,17 @@ public class CaptureAccessibilityService extends AccessibilityService {
         }
     }
 
+    // AccessibilityService 事件回呼（本服務不使用事件內容，流程由狀態機驅動）。
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
     }
 
+    // 無障礙服務被中斷時的回呼。
     @Override
     public void onInterrupt() {
     }
 
+    // App 從最近工作划掉時只停止拍照，保留服務待命以接收飛控命令。
     @Override
     public void onTaskRemoved(Intent rootIntent) {
         SessionLog.log(this, "onTaskRemoved -> stop capture but stay ready for MAVLink/FC");
@@ -982,6 +1034,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
         super.onTaskRemoved(rootIntent);
     }
 
+    // 釋放資源並停止背景工作與回呼。
     @Override
     public void onDestroy() {
         if (running) {
@@ -1005,6 +1058,9 @@ public class CaptureAccessibilityService extends AccessibilityService {
         releaseScreenWakeLock();
         removeOverlay();
         connected = false;
+        if (instance == this) {
+            instance = null;
+        }
         super.onDestroy();
     }
 }

@@ -52,6 +52,7 @@ OCEAN_WINDOWS = {
 
 # 依影片與時間窗，決定某張純海影格應分到 train / val / test
 def ocean_split_for(sample):
+    """依約定比例將檔案清單切成訓練集與驗證集。"""
     for split, windows in OCEAN_WINDOWS.items():
         for video, start_ms, end_ms in windows:
             if sample["video"] == video and start_ms <= sample["ms"] <= end_ms:
@@ -61,6 +62,7 @@ def ocean_split_for(sample):
 
 # 讀取 YOLO 標籤檔：空檔代表純海，有內容代表有物件
 def is_object_label(label_path):
+    """判斷標籤檔是否含有任何物件框（空標籤視為純海）。"""
     if not label_path.exists():
         return None
     return bool(label_path.read_text(encoding="utf-8").strip())
@@ -82,6 +84,7 @@ def letterbox_image(path):
 
 # 從檔名剖析影片名稱與毫秒時間（例如 xxx_00045000 → xxx, 45000）
 def parse_stem(stem):
+    """從檔名解析分組與影格編號，供切分時避免資料洩漏。"""
     video, ms_text = stem.rsplit("_", 1)
     try:
         ms = int(ms_text)
@@ -102,6 +105,7 @@ ALL_OCEAN_WINDOWS = [
 
 # 建立資料清單與 train/val/test 切分
 def build_split(deploy=False):
+    """建立分類器訓練所需的 train/val 樣本清單。"""
     samples = []
     for label_path in sorted(LABELS_DIR.glob("*.txt")):
         stem = label_path.stem
@@ -174,6 +178,7 @@ def build_split(deploy=False):
 
 # 主程式：建立資料切分、訓練分類器、選最佳 epoch 並輸出權重與指標
 def main():
+    """主程式：訓練 MobileNetV3-Small 純海分類器、評估並儲存 checkpoint。"""
     # 解析訓練參數與裝置
     ap = argparse.ArgumentParser()
     ap.add_argument("--epochs", type=int, default=30)
@@ -208,17 +213,21 @@ def main():
 
     # Dataset：回傳正規化後的 tensor；訓練時隨機做顏色/光線/翻轉增強
     class OceanDataset(Dataset):
+        """純海/物件二分類資料集，回傳影像與二元標籤。"""
         # 初始化資料集與是否啟用增強
         def __init__(self, items, augment=False):
+            """初始化資料集樣本清單、影像大小與前處理。"""
             self.items = items
             self.augment = augment
 
         # 回傳資料集樣本數
         def __len__(self):
+            """回傳資料集樣本數量。"""
             return len(self.items)
 
         # 取出單張圖片：解碼、增強、正規化並回傳 (tensor, label)
         def __getitem__(self, idx):
+            """載入指定索引的圖片並回傳正規化張量與標籤。"""
             s = self.items[idx]
             arr = arrays[s["stem"]]
             t = torch.from_numpy(arr.copy()).permute(2, 0, 1).float() / 255.0
@@ -283,6 +292,7 @@ def main():
 
     # 在指定 DataLoader 上推論，回傳 sigmoid 機率與真實標籤
     def predict_probs(loader):
+        """對資料集批次推論並回傳每張圖片的物件機率。"""
         model.eval()
         probs, labels = [], []
         with torch.no_grad():
@@ -295,6 +305,7 @@ def main():
 
     # 計算 ROC AUC（所有有物件機率大於純海機率的比例）
     def roc_auc(probs, labels):
+        """計算二元分類的 ROC AUC 指標。"""
         pos = probs[labels == 1]
         neg = probs[labels == 0]
         if len(pos) == 0 or len(neg) == 0:
@@ -305,6 +316,7 @@ def main():
 
     # 依指定門檻計算混淆矩陣與純海／有物件召回率
     def metrics_at(probs, labels, threshold):
+        """在指定門檻下計算準確率、召回率等分類指標。"""
         # p_obj >= threshold => object；< threshold => ocean
         pred_obj = probs >= threshold
         true_obj = labels == 1
@@ -325,6 +337,7 @@ def main():
 
     # 門檻選擇：在不漏掉有物件圖片（object recall 達標）下，讓純海召回率最高
     def choose_threshold(probs, labels, min_object_recall=0.99):
+        """依驗證集結果選擇符合需求的最佳分類門檻。"""
         # 在 object_recall 達標下，選 ocean_recall 最高的門檻
         best = None
         for thr in np.linspace(0.01, 0.99, 99):

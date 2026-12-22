@@ -55,6 +55,7 @@ public class GalleryActivity extends Activity {
     private LruCache<String, Bitmap> thumbCache;
     private int itemSize;
 
+    // 建立相簿頁並依模式（辨識結果/自動拍照）載入圖片。
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -65,6 +66,7 @@ public class GalleryActivity extends Activity {
         mainHandler = new Handler(Looper.getMainLooper());
         int maxKb = (int) (Runtime.getRuntime().maxMemory() / 1024 / 8);
         thumbCache = new LruCache<String, Bitmap>(maxKb) {
+            // 回傳 Bitmap 佔用的記憶體大小供 LruCache 計算。
             @Override
             protected int sizeOf(String key, Bitmap value) {
                 return value.getByteCount() / 1024;
@@ -101,6 +103,7 @@ public class GalleryActivity extends Activity {
         stylePillButton(deleteAllButton);
         deleteAllButton.setVisibility(View.GONE);
         deleteAllButton.setOnClickListener(new View.OnClickListener() {
+            // 刪除全部按鈕：確認後清除整個資料夾。
             @Override
             public void onClick(View v) {
                 confirmDeleteAll();
@@ -117,6 +120,7 @@ public class GalleryActivity extends Activity {
         stylePillButton(deleteButton);
         deleteButton.setVisibility(View.GONE);
         deleteButton.setOnClickListener(new View.OnClickListener() {
+            // 刪除已選取按鈕：確認後刪除選取照片。
             @Override
             public void onClick(View v) {
                 confirmDelete();
@@ -158,6 +162,7 @@ public class GalleryActivity extends Activity {
         adapter = new ImageAdapter();
         grid.setAdapter(adapter);
         grid.setOnItemClickListener(new AdapterView.OnItemClickListener() {
+            // 點擊項目時開啟對應內容。
             @Override
             public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
                 if (position < 0 || position >= images.size()) {
@@ -172,6 +177,7 @@ public class GalleryActivity extends Activity {
             }
         });
         grid.setOnItemLongClickListener(new AdapterView.OnItemLongClickListener() {
+            // 長按項目時切換選取狀態。
             @Override
             public boolean onItemLongClick(AdapterView<?> parent, View view, int position, long id) {
                 if (position < 0 || position >= images.size()) {
@@ -188,12 +194,14 @@ public class GalleryActivity extends Activity {
         refresh();
     }
 
+    // 回到前景時重新整理圖片列表。
     @Override
     protected void onResume() {
         super.onResume();
         refresh();
     }
 
+    // 處理返回鍵：取消選取或關閉頁面。
     @Override
     public void onBackPressed() {
         if (selectionMode) {
@@ -206,6 +214,7 @@ public class GalleryActivity extends Activity {
         super.onBackPressed();
     }
 
+    // 釋放資源並停止背景工作與回呼。
     @Override
     protected void onDestroy() {
         super.onDestroy();
@@ -217,6 +226,7 @@ public class GalleryActivity extends Activity {
         }
     }
 
+    // 重新掃描目錄中的圖片並更新縮圖介面。
     private void refresh() {
         images.clear();
         images.addAll(autoCaptureMode
@@ -231,6 +241,7 @@ public class GalleryActivity extends Activity {
         updateTopBar();
     }
 
+    // 將 dp 單位轉換為目前螢幕密度的像素值。
     private int dp(int value) {
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
@@ -256,6 +267,7 @@ public class GalleryActivity extends Activity {
         button.setTranslationZ(0f);
     }
 
+    // 更新標題與選取數量、刪除按鈕顯示狀態。
     private void updateTopBar() {
         if (selectionMode) {
             title.setText("已選 " + selectedPaths.size() + " 張");
@@ -269,6 +281,7 @@ public class GalleryActivity extends Activity {
         }
     }
 
+    // 切換指定照片的選取狀態。
     private void toggleSelection(String path) {
         if (!selectedPaths.remove(path)) {
             selectedPaths.add(path);
@@ -280,6 +293,7 @@ public class GalleryActivity extends Activity {
         adapter.notifyDataSetChanged();
     }
 
+    // 顯示刪除確認對話框。
     private void confirmDelete() {
         final List<String> toDelete = new ArrayList<>(selectedPaths);
         if (toDelete.isEmpty()) {
@@ -289,6 +303,7 @@ public class GalleryActivity extends Activity {
                 .setTitle("刪除")
                 .setMessage("確定刪除選取的 " + toDelete.size() + " 張圖片和對應 JSON？")
                 .setPositiveButton("刪除", new DialogInterface.OnClickListener() {
+                    // 確認刪除選取的圖片與對應 JSON。
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
                         for (String path : toDelete) {
@@ -313,6 +328,7 @@ public class GalleryActivity extends Activity {
                 .setTitle("刪除全部")
                 .setMessage(message)
                 .setPositiveButton("刪除全部", new DialogInterface.OnClickListener() {
+                    // 確認刪除目前資料夾全部圖片與相關檔案。
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
                         ResultStore.clearDir(GalleryActivity.this, autoCaptureMode);
@@ -326,6 +342,7 @@ public class GalleryActivity extends Activity {
                 .show();
     }
 
+    // 開啟圖片檢視器並傳入目前選擇的位置。
     private void openViewer(int position) {
         ArrayList<String> paths = new ArrayList<>();
         for (File f : images) {
@@ -338,6 +355,7 @@ public class GalleryActivity extends Activity {
         startActivity(intent);
     }
 
+    // 解碼指定圖片的縮圖（降低取樣避免佔用記憶體）。
     private Bitmap decodeThumb(String path) {
         BitmapFactory.Options bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
@@ -362,21 +380,25 @@ public class GalleryActivity extends Activity {
     }
 
     private class ImageAdapter extends BaseAdapter {
+        // 回傳相簿圖片總數。
         @Override
         public int getCount() {
             return images.size();
         }
 
+        // 回傳指定位置的圖片路徑。
         @Override
         public Object getItem(int position) {
             return images.get(position);
         }
 
+        // 回傳指定位置的項目 ID。
         @Override
         public long getItemId(int position) {
             return position;
         }
 
+        // 建立或重複使用縮圖項目 View，顯示圖片與選取標記。
         @Override
         public View getView(int position, View convertView, ViewGroup parent) {
             Holder holder;
@@ -425,6 +447,7 @@ public class GalleryActivity extends Activity {
                 holder.image.setImageDrawable(null);
                 final Holder h = holder;
                 executor.execute(new Runnable() {
+                    // 在主執行緒更新解碼完成的縮圖。
                     @Override
                     public void run() {
                         final Bitmap bmp = decodeThumb(path);
@@ -432,6 +455,7 @@ public class GalleryActivity extends Activity {
                             thumbCache.put(path, bmp);
                         }
                         mainHandler.post(new Runnable() {
+                            // 在主執行緒標記縮圖載入失敗。
                             @Override
                             public void run() {
                                 if (bmp != null && path.equals(h.image.getTag())) {

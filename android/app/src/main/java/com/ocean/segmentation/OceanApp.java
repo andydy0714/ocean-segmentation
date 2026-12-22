@@ -22,6 +22,7 @@ public class OceanApp extends Application implements Application.ActivityLifecyc
     private WeakReference<Activity> currentActivity = new WeakReference<>(null);
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
+    // Application 建立時啟動 Chaquopy Python runtime 並註冊 Activity 生命週期回呼。
     @Override
     public void onCreate() {
         super.onCreate();
@@ -42,6 +43,7 @@ public class OceanApp extends Application implements Application.ActivityLifecyc
         if (startedCount == 0 && wentBackground) {
             wentBackground = false;
             mainHandler.postDelayed(new Runnable() {
+                // 回到主執行緒後把前景狀態同步給 MainActivity。
                 @Override
                 public void run() {
                     Activity top = currentActivity.get();
@@ -58,6 +60,7 @@ public class OceanApp extends Application implements Application.ActivityLifecyc
         startedCount++;
     }
 
+    // 有任何 Activity 回到前景時更新全域狀態。
     @Override
     public void onActivityResumed(Activity activity) {
         currentActivity = new WeakReference<>(activity);

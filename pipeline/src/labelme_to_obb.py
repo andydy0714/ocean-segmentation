@@ -26,10 +26,13 @@ import numpy as np
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 from config import (
+    ANNOTATIONS_DIR,
     BACKGROUND_LABELS,
     CLASS_NAMES,
+    FRAMES_5SEC_DIR,
     IGNORE_LABELS,
     LABEL_TO_CLASS,
+    LABELS_5SEC_DIR,
 )
 
 
@@ -84,11 +87,12 @@ def shape_to_obb(shape):
 
 # 主程式：把 annotations 裡所有 LabelMe JSON 轉成 YOLO-OBB txt
 def main():
+    """主程式：讀取 LabelMe JSON 與影像尺寸並輸出 YOLO-OBB 標籤。"""
     # 解析 JSON、影像與輸出標籤路徑
     ap = argparse.ArgumentParser()
-    ap.add_argument("--jsons", default="data/annotations")
-    ap.add_argument("--images", default="data/frames_5sec")
-    ap.add_argument("--out", default="data/labels_5sec_obb")
+    ap.add_argument("--jsons", default=str(ANNOTATIONS_DIR))
+    ap.add_argument("--images", default=str(FRAMES_5SEC_DIR))
+    ap.add_argument("--out", default=str(LABELS_5SEC_DIR))
     args = ap.parse_args()
 
     json_dir = Path(args.jsons)

@@ -21,9 +21,11 @@ public final class CameraUiHelper {
             "com.sec.android.app.camera:id/btn_shutter"
     };
 
+    // 工具類別建構子（禁止實例化）。
     private CameraUiHelper() {
     }
 
+    // 取得 Samsung 原廠相機前景視窗的根節點。
     public static AccessibilityNodeInfo getCameraRoot(AccessibilityService service) {
         try {
             AccessibilityNodeInfo root = service.getRootInActiveWindow();
@@ -38,6 +40,7 @@ public final class CameraUiHelper {
         }
     }
 
+    // 判斷目前前景視窗是否為 Samsung 原廠相機。
     public static boolean isCameraForeground(AccessibilityService service) {
         return getCameraRoot(service) != null;
     }
@@ -68,6 +71,7 @@ public final class CameraUiHelper {
         return hasProControl(root, 0, new int[]{0});
     }
 
+    // 遞迴檢查節點樹是否包含專業模式控制項（避免重複節點）。
     private static boolean hasProControl(AccessibilityNodeInfo node, int depth, int[] visited) {
         if (node == null || depth > 30 || visited[0] > 2500) return false;
         visited[0]++;
@@ -98,6 +102,7 @@ public final class CameraUiHelper {
         return false;
     }
 
+    // 遞迴尋找文字或 contentDescription 符合標籤且不在排除清單中的可用節點。
     private static AccessibilityNodeInfo findNodeByLabels(AccessibilityNodeInfo node,
                                                            int depth, int[] visited,
                                                            String[] labels,
@@ -124,6 +129,7 @@ public final class CameraUiHelper {
         return null;
     }
 
+    // 比對節點文字是否符合目標標籤且不在排除清單中。
     private static boolean matchesLabel(String label, String[] labels, String[] forbidden) {
         if (label == null || label.isEmpty()) return false;
         String lower = label.toLowerCase(Locale.US);
@@ -138,6 +144,7 @@ public final class CameraUiHelper {
         return false;
     }
 
+    // 檢查節點是否可見且文字/描述非空，可用於點擊。
     private static boolean isLabelUsable(AccessibilityNodeInfo node) {
         if (node == null || !node.isEnabled()) return false;
         try {
@@ -184,6 +191,7 @@ public final class CameraUiHelper {
         }
     }
 
+    // 將 AccessibilityNodeInfo 的文字、ID 與座標整理成除錯字串。
     public static String describeNode(AccessibilityNodeInfo node) {
         if (node == null) return "null";
         String text = node.getText() != null ? node.getText().toString() : "";
@@ -208,6 +216,7 @@ public final class CameraUiHelper {
         return sb.toString();
     }
 
+    // 遞迴收集相機畫面中所有可見的文字與 contentDescription 供除錯。
     private static void collectLabels(AccessibilityNodeInfo node, int depth,
                                       int[] visited, StringBuilder sb) {
         if (node == null || depth > 25 || visited[0] > 800 || sb.length() > 900) return;
@@ -230,6 +239,7 @@ public final class CameraUiHelper {
         }
     }
 
+    // 尋找相機快門按鈕節點（優先比對常見 view id，再找符合文字者）。
     public static AccessibilityNodeInfo findShutterNode(AccessibilityService service) {
         AccessibilityNodeInfo root = getCameraRoot(service);
         if (root == null) return null;
@@ -251,6 +261,7 @@ public final class CameraUiHelper {
         return findShutterRecursive(root, 0, visited);
     }
 
+    // 遞迴尋找符合快門特徵且可點擊的節點。
     private static AccessibilityNodeInfo findShutterRecursive(AccessibilityNodeInfo node,
                                                                int depth, int[] visited) {
         if (node == null || depth > 30 || visited[0] > 2500) return null;
@@ -271,6 +282,7 @@ public final class CameraUiHelper {
         return null;
     }
 
+    // 判斷節點是否可能為快門按鈕並排除錄影、相簿等按鈕。
     private static boolean isShutterCandidate(AccessibilityNodeInfo node) {
         String id = node.getViewIdResourceName();
         String desc = node.getContentDescription() != null
@@ -313,6 +325,7 @@ public final class CameraUiHelper {
                 || labelLow.contains("shutter");
     }
 
+    // 檢查節點是否可見、啟用且位於螢幕內。
     private static boolean isUsable(AccessibilityNodeInfo node) {
         if (node == null) return false;
         if (!node.isEnabled()) return false;
@@ -326,6 +339,7 @@ public final class CameraUiHelper {
         return findClickableSelfOrAncestor(node) != null;
     }
 
+    // 往上尋找可點擊的節點，找不到則點擊節點本身位置。
     private static AccessibilityNodeInfo findClickableSelfOrAncestor(AccessibilityNodeInfo node) {
         AccessibilityNodeInfo cur = node;
         for (int i = 0; i < 6 && cur != null; i++) {

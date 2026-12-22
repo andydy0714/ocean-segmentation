@@ -13,15 +13,18 @@ public final class PyBridge {
 
     private static final String TAG = "OceanSegPy";
 
+    // 工具類別建構子（禁止實例化）。
     private PyBridge() {
     }
 
+    // 取得指定的 Python 模組物件（失敗回傳 null）。
     private static PyObject module(String name) {
         return Python.getInstance().getModule(name);
     }
 
     // ---------- MAVLink / 飛控（ocean_app.mavlink_bridge） ----------
 
+    // 啟動 Python MAVLink TCP server 並綁定拍照開始/停止事件介面。
     public static void startMavlink(Context context, MavlinkEvents events) {
         try {
             module("ocean_app.mavlink_bridge")
@@ -31,6 +34,7 @@ public final class PyBridge {
         }
     }
 
+    // 停止 Python MAVLink server。
     public static void stopMavlink() {
         try {
             module("ocean_app.mavlink_bridge").callAttr("stop_server");
@@ -39,6 +43,7 @@ public final class PyBridge {
         }
     }
 
+    // 更新 Python MAVLink server 對地面站回報的拍照狀態。
     public static void publishMavlinkStatus(boolean running, int proStage,
                                             boolean cameraForeground,
                                             long photoCount, boolean hasError) {
@@ -50,6 +55,7 @@ public final class PyBridge {
         }
     }
 
+    // 同步拍照執行狀態給 Python 飛控狀態機。
     public static void setCaptureRunning(boolean running) {
         try {
             module("ocean_app.mavlink_bridge").callAttr("set_capture_running", running);
@@ -60,6 +66,7 @@ public final class PyBridge {
 
     // ---------- 真飛控連線（TCP client / USB serial 共用 Python StreamMavlinkParser） ----------
 
+    // 啟動 Python TCP client 連線真實飛控或 SITL。
     public static void startFcTcpClient(String host, int port) {
         try {
             module("ocean_app.mavlink_bridge").callAttr("start_fc_tcp_client", host, port);
@@ -68,6 +75,7 @@ public final class PyBridge {
         }
     }
 
+    // 停止 Python TCP client 飛控連線。
     public static void stopFcTcpClient() {
         try {
             module("ocean_app.mavlink_bridge").callAttr("stop_fc_tcp_client");
@@ -76,6 +84,7 @@ public final class PyBridge {
         }
     }
 
+    // 把 USB serial 讀到的 hex 位元組餵給 Python MAVLink parser。
     public static void usbSerialFeedHex(String hex) {
         try {
             module("ocean_app.mavlink_bridge").callAttr("usb_feed_hex", hex);
@@ -84,6 +93,7 @@ public final class PyBridge {
         }
     }
 
+    // 取出 Python 產生的待送 MAVLink hex 封包供 USB serial 傳送。
     public static String usbSerialTakeTxHex() {
         try {
             PyObject obj = module("ocean_app.mavlink_bridge").callAttr("usb_take_tx_hex");
@@ -96,6 +106,7 @@ public final class PyBridge {
 
     // ---------- 設定（ocean_app.settings） ----------
 
+    // 呼叫 Python settings 的 long 取值方法，失敗時使用預設值。
     private static long settingsGetLong(String attr, Context context, long fallback) {
         try {
             return module("ocean_app.settings").callAttr(attr, context).toLong();
@@ -105,6 +116,7 @@ public final class PyBridge {
         }
     }
 
+    // 呼叫 Python settings 的 int 取值方法，失敗時使用預設值。
     private static int settingsGetInt(String attr, Context context, int fallback) {
         try {
             return module("ocean_app.settings").callAttr(attr, context).toInt();
@@ -114,6 +126,7 @@ public final class PyBridge {
         }
     }
 
+    // 呼叫 Python settings 的 boolean 取值方法，失敗時使用預設值。
     private static boolean settingsGetBool(String attr, Context context, boolean fallback) {
         try {
             return module("ocean_app.settings").callAttr(attr, context).toBoolean();
@@ -123,6 +136,7 @@ public final class PyBridge {
         }
     }
 
+    // 呼叫 Python settings 的字串取值方法，失敗時使用預設值。
     private static String settingsGetString(String attr, Context context, String fallback) {
         try {
             PyObject obj = module("ocean_app.settings").callAttr(attr, context);
@@ -133,73 +147,94 @@ public final class PyBridge {
         }
     }
 
+    // 呼叫 Python settings 的寫入方法。
+    // 注意：必須把 context 與參數攤平在同一個 Object[]，否則 Chaquopy 會把 args 陣列
+    // 當成單一參數傳進 Python（bool(list) 恆為 True，導致停止狀態寫入錯誤）。
     private static void settingsSet(String attr, Context context, Object... args) {
         try {
-            module("ocean_app.settings").callAttr(attr, context, args);
+            Object[] callArgs = new Object[args.length + 1];
+            callArgs[0] = context;
+            System.arraycopy(args, 0, callArgs, 1, args.length);
+            module("ocean_app.settings").callAttr(attr, (Object[]) callArgs);
         } catch (Exception e) {
             Log.e(TAG, "settings " + attr + " failed", e);
         }
     }
 
+    // 讀取拍照間隔（毫秒，委派 Python）。
     public static long getIntervalMs(Context context) {
         return settingsGetLong("get_interval_ms", context, CaptureConfig.DEFAULT_INTERVAL_MS);
     }
 
+    // 儲存拍照間隔（毫秒，委派 Python）。
     public static void setIntervalMs(Context context, long ms) {
         settingsSet("set_interval_ms", context, ms);
     }
 
+    // 讀取起飛後延遲開始拍照（毫秒）。
     public static long getTakeoffAutoStartDelayMs(Context context) {
         return settingsGetLong("get_takeoff_delay_ms", context,
                 CaptureConfig.DEFAULT_TAKEOFF_AUTO_START_DELAY_MS);
     }
 
+    // 儲存起飛後延遲開始拍照（毫秒）。
     public static void setTakeoffAutoStartDelayMs(Context context, long ms) {
         settingsSet("set_takeoff_delay_ms", context, ms);
     }
 
+    // 讀取橫向照片方向設定。
     public static int getUserRotation(Context context) {
         return settingsGetInt("get_user_rotation", context, 1);
     }
 
+    // 儲存橫向照片方向設定。
     public static void setUserRotation(Context context, int rotation) {
         settingsSet("set_user_rotation", context, rotation);
     }
 
+    // 讀取是否正在相機拍照。
     public static boolean isRunning(Context context) {
         return settingsGetBool("is_running", context, false);
     }
 
+    // 儲存相機拍照執行狀態。
     public static void setRunning(Context context, boolean running) {
         settingsSet("set_running", context, running);
     }
 
+    // 讀取是否由使用者手動停止。
     public static boolean isStoppedByUser(Context context) {
         return settingsGetBool("is_stopped_by_user", context, false);
     }
 
+    // 儲存使用者手動停止旗標。
     public static void setStoppedByUser(Context context, boolean stopped) {
         settingsSet("set_stopped_by_user", context, stopped);
     }
 
+    // 讀取已拍攝張數。
     public static long getCaptureCount(Context context) {
         return settingsGetLong("get_capture_count", context, 0L);
     }
 
+    // 儲存已拍攝張數。
     public static void setCaptureCount(Context context, long count) {
         settingsSet("set_capture_count", context, count);
     }
 
+    // 讀取最後一次錯誤訊息。
     public static String getLastError(Context context) {
         return settingsGetString("get_last_error", context, "");
     }
 
+    // 儲存最後一次錯誤訊息。
     public static void setLastError(Context context, String error) {
         settingsSet("set_last_error", context, error == null ? "" : error);
     }
 
     // ---------- 容量管理（ocean_app.storage） ----------
 
+    // 呼叫 Python 容量管理，在拍照前必要時隨機刪除舊照片；成功回傳 null。
     public static String storagePrepare(Context context) {
         try {
             PyObject result = module("ocean_app.storage")
@@ -213,6 +248,7 @@ public final class PyBridge {
         }
     }
 
+    // 把拍好的照片路徑登記到 Python 容量管理清單。
     public static void storageRegister(Context context, String path) {
         try {
             module("ocean_app.storage").callAttr("register_captured", context, path);
@@ -221,6 +257,7 @@ public final class PyBridge {
         }
     }
 
+    // 要求 Python 正規化照片 EXIF 方向（不重新壓縮 JPEG）。
     public static void storageNormalizeExif(Context context, String path, int rotation) {
         try {
             module("ocean_app.storage")
@@ -230,6 +267,7 @@ public final class PyBridge {
         }
     }
 
+    // 透過 Python 讀取圖片寬高（回傳 [width, height]）。
     public static int[] storageReadSize(String path) {
         try {
             PyObject result = module("ocean_app.storage").callAttr("read_size", path);
@@ -243,6 +281,7 @@ public final class PyBridge {
         }
     }
 
+    // 透過 Python 判斷寬高是否符合 50MP 範圍。
     public static boolean storageIs50Mp(int width, int height) {
         try {
             return module("ocean_app.storage")
@@ -254,6 +293,7 @@ public final class PyBridge {
         }
     }
 
+    // 取得 Python 回傳的相機照片目錄路徑。
     public static String storageCameraDir() {
         try {
             PyObject result = module("ocean_app.storage").callAttr("camera_dir");

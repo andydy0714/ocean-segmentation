@@ -66,6 +66,7 @@ public class AutoCaptureManager {
     private long lastAeExposureNs = 0;
     private int lastAeIso = 0;
     private final Runnable focusTimeoutRunnable = new Runnable() {
+        // 對焦/曝光收斂逾時時觸發錯誤或繼續流程。
         @Override
         public void run() {
             if (running && !captureTriggered) {
@@ -81,13 +82,10 @@ public class AutoCaptureManager {
     private int intervalMs = 5000;
     private boolean running = false;
 
+    // 建立 Camera2 自動拍照管理器，保存 Context 與回呼。
     public AutoCaptureManager(Context context, Callback callback) {
         this.context = context.getApplicationContext();
         this.callback = callback;
-    }
-
-    public boolean isRunning() {
-        return running;
     }
 
     // 取得所有支援的 JPEG 輸出尺寸（由大到小）
@@ -141,6 +139,7 @@ public class AutoCaptureManager {
         } catch (Exception ignored) {
         }
         Collections.sort(result, new Comparator<Size>() {
+            // 依指定邏輯比較兩個物件以排序。
             @Override
             public int compare(Size a, Size b) {
                 return Long.compare((long) b.getWidth() * b.getHeight(),
@@ -260,6 +259,7 @@ public class AutoCaptureManager {
                             previewSize.getHeight(), ImageFormat.YUV_420_888, 2);
                     previewReader.setOnImageAvailableListener(
                             new ImageReader.OnImageAvailableListener() {
+                                // ImageReader 有 JPEG 影像時讀取並呼叫完成回呼。
                                 @Override
                                 public void onImageAvailable(ImageReader reader) {
                                     Image img = null;
@@ -273,6 +273,7 @@ public class AutoCaptureManager {
                             }, cameraHandler);
                     previewSurface = previewReader.getSurface();
                     imageReader.setOnImageAvailableListener(new ImageReader.OnImageAvailableListener() {
+                        // 啟動相機預覽捕捉影像的 ImageReader 回呼。
                         @Override
                         public void onImageAvailable(ImageReader reader) {
                             Image image = null;
@@ -291,6 +292,7 @@ public class AutoCaptureManager {
                                         }
                                     }
                                     mainHandler.post(new Runnable() {
+                                        // 切回主執行緒處理拍照完成後的狀態。
                                         @Override
                                         public void run() {
                                             callback.onPhoto(bytes);
@@ -311,17 +313,20 @@ public class AutoCaptureManager {
                 return;
             }
             manager.openCamera(cameraId, new CameraDevice.StateCallback() {
+                // 相機成功開啟後建立預覽與拍照 Session。
                 @Override
                 public void onOpened(CameraDevice camera) {
                     cameraDevice = camera;
                     startSession();
                 }
 
+                // 相機連線中斷時關閉並通知失敗。
                 @Override
                 public void onDisconnected(CameraDevice camera) {
                     fail("相機連線中斷");
                 }
 
+                // 相機發生錯誤時釋放資源並回報錯誤。
                 @Override
                 public void onError(CameraDevice camera, int error) {
                     fail("相機錯誤 " + error);
@@ -373,12 +378,14 @@ public class AutoCaptureManager {
             }
             cameraDevice.createCaptureSession(surfaces,
                     new CameraCaptureSession.StateCallback() {
+                        // CaptureSession 設定完成後開始預覽與拍照。
                         @Override
                         public void onConfigured(CameraCaptureSession session) {
                             captureSession = session;
                             startPreviewAndCapture();
                         }
 
+                        // CaptureSession 設定失敗時回報錯誤。
                         @Override
                         public void onConfigureFailed(CameraCaptureSession session) {
                             fail("相機設定失敗");
@@ -416,6 +423,7 @@ public class AutoCaptureManager {
             // 持續預覽請求（不帶 trigger，讓 3A 持續運作）
             captureSession.setRepeatingRequest(builder.build(),
                     new CameraCaptureSession.CaptureCallback() {
+                        // 預覽回呼：記錄 AE 曝光值並在對焦/曝光收斂後觸發拍照。
                         @Override
                         public void onCaptureCompleted(CameraCaptureSession session,
                                                        CaptureRequest request,
@@ -522,6 +530,7 @@ public class AutoCaptureManager {
                 builder.set(CaptureRequest.LENS_FOCUS_DISTANCE, 0f);
             }
             captureSession.capture(builder.build(), new CameraCaptureSession.CaptureCallback() {
+                // 拍照請求完成後安排下一張自動拍照。
                 @Override
                 public void onCaptureCompleted(CameraCaptureSession session,
                                                CaptureRequest request,
@@ -531,6 +540,7 @@ public class AutoCaptureManager {
                             cameraHandler.removeCallbacks(nextCaptureRunnable);
                         }
                         nextCaptureRunnable = new Runnable() {
+                            // 安排下一張自動拍照的延遲任務。
                             @Override
                             public void run() {
                                 if (running) {
@@ -607,9 +617,11 @@ public class AutoCaptureManager {
         cameraHandler = null;
     }
 
+    // 在主執行緒安全地通知錯誤並停止拍照。
     private void fail(final String message) {
         stop();
         mainHandler.post(new Runnable() {
+            // 切回主執行緒回報錯誤訊息。
             @Override
             public void run() {
                 callback.onError(message);

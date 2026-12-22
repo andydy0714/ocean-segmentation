@@ -44,6 +44,7 @@ def open_connection():
     conn = mavutil.mavlink_connection("tcp:127.0.0.1:5760", autoreconnect=False)
 
     def raise_eof():
+        """pymavlink TCP 斷線時立刻拋出 EOFError，避免無限列印 EOF。"""
         raise EOFError("phone closed MAVLink TCP")
 
     try:
@@ -132,6 +133,7 @@ def connect_phone(attempts=3, per_attempt_timeout=4.0):
 
 
 def main():
+    """地面站主程式：依 start/stop/status 參數連線手機並確認狀態。"""
     if len(sys.argv) < 2 or sys.argv[1] not in ("start", "stop", "status"):
         print("用法: python ground_station_camera_control.py start|stop|status")
         sys.exit(1)

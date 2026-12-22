@@ -20,6 +20,10 @@ import numpy as np
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
+# 專案資料夾（pipeline/），讓預設路徑不依賴目前工作目錄
+ROOT = Path(__file__).resolve().parent.parent
+DATA_DIR = ROOT / "data"
+
 # 認得的影片副檔名；不是這個清單裡的檔案會被忽略
 VIDEO_EXTS = {".mp4", ".mov", ".avi", ".mkv", ".m4v", ".mpg", ".mpeg"}
 
@@ -95,10 +99,11 @@ def extract_from_video(video, out_dir, fps, dedup, quality):
 
 # 主程式：掃描影片資料夾並逐支影片抽幀
 def main():
+    """主程式：解析參數並從影片或資料夾抽幀、去重後輸出 JPEG。"""
     # 解析影片來源、輸出資料夾、抽幀頻率與去重門檻
     ap = argparse.ArgumentParser()
-    ap.add_argument("--input", default="data/videos", help="影片檔或資料夾")
-    ap.add_argument("--out", default="data/frames", help="輸出影格資料夾")
+    ap.add_argument("--input", default=str(DATA_DIR / "videos"), help="影片檔或資料夾")
+    ap.add_argument("--out", default=str(DATA_DIR / "frames"), help="輸出影格資料夾")
     ap.add_argument("--fps", type=float, default=1.0, help="每秒抽幾張")
     ap.add_argument("--dedup", type=int, default=3,
                     help="去重門檻，越大越嚴格、保留影格越少")

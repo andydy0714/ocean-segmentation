@@ -40,6 +40,7 @@ MAV_MODE_FLAG_SAFETY_ARMED = 0x80
 
 
 def _log(context, message):
+    """寫入 SessionLog 或 logcat，供 MAVLink/飛控除錯使用。"""
     try:
         jclass("com.ocean.segmentation.SessionLog").log(context, str(message))
     except Exception:
@@ -50,6 +51,7 @@ def _log(context, message):
 
 
 def _crc_accum_byte(b, crc):
+    """計算 MAVLink X.25 CRC 的單一位元組累加。"""
     tmp = (b ^ (crc & 0xFF)) & 0xFF
     tmp ^= (tmp << 4) & 0xFF
     crc = ((crc >> 8) ^ (tmp << 8) ^ (tmp << 3) ^ (tmp >> 4)) & 0xFFFF
@@ -57,12 +59,14 @@ def _crc_accum_byte(b, crc):
 
 
 def _crc_extra(msgid):
+    """查詢各 MAVLink 訊息 ID 對應的 CRC_EXTRA 值。"""
     return {MSG_HEARTBEAT: 50, MSG_REQUEST_DATA_STREAM: 148,
             MSG_COMMAND_LONG: 152, MSG_COMMAND_ACK: 143,
             MSG_STATUSTEXT: 83}.get(msgid, 0)
 
 
 def _pack_v1(seq, msgid, payload, sysid=SYSID, compid=COMPID):
+    """打包 MAVLink v1 封包（標頭、payload、CRC）並可指定 sysid/compid。"""
     body = (bytes([len(payload), seq & 0xFF, sysid & 0xFF, compid & 0xFF,
                    msgid & 0xFF]) + bytes(payload))
     crc = 0xFFFF
@@ -73,7 +77,9 @@ def _pack_v1(seq, msgid, payload, sysid=SYSID, compid=COMPID):
 
 
 class MavlinkServer:
+    """手機端 MAVLink TCP server：接受地面站/模擬飛控連線並回報狀態。"""
     def __init__(self, context, sink):
+        """初始化 server、飛控控制器、client 集合與狀態快取。"""
         self.context = context
         self.sink = sink
         self.controller = FlightController(context, sink)
@@ -86,6 +92,7 @@ class MavlinkServer:
         self._status = {"running": False, "pro": 0, "cam": False, "n": 0, "err": False}
 
     def start(self):
+        """啟動 Python MAVLink TCP 5760 server 與飛控 tick 執行緒。"""
         self.running = True
         try:
             ss = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -107,6 +114,7 @@ class MavlinkServer:
         self._threads.append(t2)
 
     def stop(self):
+        """停止 MAVLink server 並關閉所有 client 連線。"""
         self.running = False
         try:
             if self.server_socket is not None:
@@ -122,11 +130,13 @@ class MavlinkServer:
             self._clients.clear()
 
     def publish_status(self, running, pro, cam, count, has_error):
+        """更新要回報給地面站的拍照狀態（RUN/PRO/CAM/N/ERR）。"""
         with self._status_lock:
             self._status = {"running": bool(running), "pro": int(pro),
                             "cam": bool(cam), "n": int(count), "err": bool(has_error)}
 
     def _status_text(self):
+        """產生固定格式的 STATUSTEXT 狀態字串（<=50 bytes）。"""
         with self._status_lock:
             s = dict(self._status)
         return "CAP RUN=%d PRO=%d CAM=%d N=%d ERR=%d" % (
@@ -134,6 +144,7 @@ class MavlinkServer:
             s["n"], 1 if s["err"] else 0)
 
     def _accept_loop(self):
+        """持續 accept MAVLink client 並為每個 client 建立處理執行緒。"""
         while self.running and self.server_socket is not None:
             try:
                 client, _addr = self.server_socket.accept()
@@ -149,6 +160,7 @@ class MavlinkServer:
             t.start()
 
     def _tick_loop(self):
+        """固定間隔呼叫 FlightController.tick 執行飛控計時與逾時判斷。"""
         while self.running:
             try:
                 self.controller.tick()
@@ -157,20 +169,24 @@ class MavlinkServer:
             time.sleep(0.1)
 
     def _send_heartbeat(self, sock, seq):
+        """送出 MAV_TYPE_CAMERA 的 MAVLink v1 HEARTBEAT。"""
         payload = bytes([0, 0, 0, 0, MAV_TYPE_CAMERA, MAV_AUTOPILOT_INVALID,
                          0, MAV_STATE_ACTIVE, 3])
         sock.sendall(_pack_v1(seq, MSG_HEARTBEAT, payload))
 
     def _send_ack(self, sock, seq, command, result=0):
+        """送出 COMMAND_ACK 回覆地面站命令結果。"""
         payload = struct.pack("<HB", command & 0xFFFF, result & 0xFF)
         sock.sendall(_pack_v1(seq, MSG_COMMAND_ACK, payload))
 
     def _send_status(self, sock, seq):
+        """以 STATUSTEXT 送出目前拍照狀態字串。"""
         text = self._status_text().encode("utf-8")[:50]
         payload = bytes([6]) + text + bytes(50 - len(text))
         sock.sendall(_pack_v1(seq, MSG_STATUSTEXT, payload))
 
     def _handle_client(self, sock):
+        """處理單一 TCP client：解析 MAVLink v1/v2 命令、遙測與狀態查詢。"""
         seq = 0
         last_hb = 0.0
         last_status = 0.0
@@ -280,6 +296,7 @@ class StreamMavlinkParser:
     """Stream transport（USB serial / TCP client）的 MAVLink 解析與送資料佇列。"""
 
     def __init__(self, controller, source_name):
+        """初始化 server、飛控控制器、client 集合與狀態快取。"""
         self.controller = controller
         self.source_name = source_name
         self.lock = threading.RLock()
@@ -292,6 +309,7 @@ class StreamMavlinkParser:
         self.tx = bytearray()
 
     def _queue_request_stream(self):
+        """排入 REQUEST_DATA_STREAM 封包要求飛控以 4Hz 傳送所有遙測。"""
         # REQUEST_DATA_STREAM(66): rate=4Hz, target sys=1 comp=1, stream ALL, start=1
         payload = struct.pack("<HBBBB", 4, 1, 1, 0, 1)
         # 以 GCS 身分 sysid=255 compid=190 向飛控要求遙測串流
@@ -301,6 +319,7 @@ class StreamMavlinkParser:
         self.tx.extend(pkt)
 
     def feed(self, data):
+        """餵入位元組資料，解析 MAVLink 封包並更新飛控狀態/送出必要回應。"""
         if not data:
             return
         with self.lock:
@@ -360,6 +379,7 @@ class StreamMavlinkParser:
                 del buf[:pos]
 
     def take_tx(self):
+        """取出並清空目前待送出的 MAVLink 位元組（USB/TCP 共用）。"""
         with self.lock:
             if not self.tx:
                 return b""
@@ -376,6 +396,7 @@ _usb_parser = None
 
 
 def start_server(context, sink):
+    """Java 呼叫入口：建立並啟動全域 MAVLink server。"""
     global _server
     with _server_lock:
         if _server is not None:
@@ -388,6 +409,7 @@ def start_server(context, sink):
 
 
 def stop_server():
+    """Java 呼叫入口：停止並清除全域 MAVLink server。"""
     global _server
     with _server_lock:
         if _server is not None:
@@ -399,6 +421,7 @@ def stop_server():
 
 
 def publish_status(running, pro, cam, count, has_error):
+    """更新要回報給地面站的拍照狀態（RUN/PRO/CAM/N/ERR）。"""
     with _server_lock:
         s = _server
     if s is not None:
@@ -406,6 +429,7 @@ def publish_status(running, pro, cam, count, has_error):
 
 
 def set_capture_running(running):
+    """同步拍照執行狀態給 Python FlightController。"""
     with _server_lock:
         s = _server
     if s is not None:
@@ -413,6 +437,7 @@ def set_capture_running(running):
 
 
 def _get_controller():
+    """取得目前 server 使用的 FlightController（尚未啟動時回傳 None）。"""
     with _server_lock:
         s = _server
     return s.controller if s is not None else None
@@ -425,6 +450,7 @@ def start_fc_tcp_client(host, port):
     _fc_tcp_running = True
 
     def loop():
+        """TCP client 背景執行緒：連線飛控、讀取 MAVLink、送出要求封包並自動重連。"""
         controller = _get_controller()
         if controller is None:
             _log(None, "FC TCP client aborted: MAVLink server not started")
@@ -465,6 +491,7 @@ def start_fc_tcp_client(host, port):
 
 
 def stop_fc_tcp_client():
+    """停止 TCP client 飛控連線執行緒。"""
     global _fc_tcp_running
     _fc_tcp_running = False
 
@@ -485,6 +512,7 @@ def usb_feed_hex(hexstr):
 
 
 def usb_take_tx_hex():
+    """取出 Python 要經 USB serial 送出的封包並轉成 hex。"""
     global _usb_parser
     if _usb_parser is None:
         return ""

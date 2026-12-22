@@ -31,6 +31,7 @@ from config import (
 
 # 主程式：建立 train/val 影像與標籤資料夾，並產生 data.yaml
 def main():
+    """主程式：依 train/val 切分建立 YOLO 資料集目錄與 data.yaml。"""
     # 解析影像、標籤、驗證清單與輸出資料夾
     ap = argparse.ArgumentParser()
     ap.add_argument("--images", default=str(FRAMES_5SEC_DIR))
