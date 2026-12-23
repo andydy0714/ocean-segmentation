@@ -245,7 +245,7 @@ static ncnn::Mat preprocess_classifier(JNIEnv* env, jobject bitmap, int target) 
 
 // 初始化 NCNN：設定 CPU/Vulkan 選項並載入純海分類器與 OBB 完整模型
 extern "C" JNIEXPORT jboolean JNICALL
-Java_com_ocean_segmentation_MainActivity_nativeInit(
+Java_com_ocean_segmentation_OceanDetector_nativeInit(
         JNIEnv* env, jclass clazz, jobject asset_manager) {
     AAssetManager* mgr = AAssetManager_fromJava(env, asset_manager);
     if (mgr == nullptr) return JNI_FALSE;
@@ -311,7 +311,7 @@ Java_com_ocean_segmentation_MainActivity_nativeInit(
 
 // 純海分類器：回傳「有物件」的機率（0~1）；失敗回傳 -1
 extern "C" JNIEXPORT jfloat JNICALL
-Java_com_ocean_segmentation_MainActivity_nativeGate(
+Java_com_ocean_segmentation_OceanDetector_nativeGate(
         JNIEnv* env, jclass clazz, jobject bitmap) {
     // 前處理輸入圖片；失敗時回傳 -1 讓 Java 端走完整推論
     ncnn::Mat in = preprocess_classifier(env, bitmap, GATE_SIZE);
@@ -417,7 +417,7 @@ static float polygon_iou(const Box& a, const Box& b) {
 
 // OBB 完整偵測：前處理→NCNN 推論→解碼旋轉框→同類別多邊形 NMS→輸出 JSON 字串
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_ocean_segmentation_MainActivity_nativeDetect(
+Java_com_ocean_segmentation_OceanDetector_nativeDetect(
         JNIEnv* env, jclass clazz, jobject bitmap) {
     // 取得原圖寬高；失敗時回傳空結果與錯誤原因
     AndroidBitmapInfo info;

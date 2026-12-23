@@ -19,6 +19,7 @@ pipeline/
 │  ├─ prepare_dataset.py         建立 YOLO 資料集與 data.yaml
 │  ├─ train.py                   訓練 YOLO11n-OBB
 │  ├─ predict.py                 OBB 推論、畫旋轉框、存 JSON、評估
+│  ├─ obb_utils.py               旋轉框 IoU、NMS、真值載入與 Precision 評估工具
 │  ├─ train_ocean_classifier.py  訓練 MobileNetV3-Small 純海分類器
 │  └─ export_ocean_classifier.py 匯出分類器 NCNN（FP16）並複製到 Android
 ├─ data/

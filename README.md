@@ -206,7 +206,7 @@ Docker SITL 一鍵測試（手機與電腦同 Wi-Fi）：
 - 方案 A 分層：
   - **Java 外殼**：Activity/View、權限、無障礙服務 API、WakeLock、USB Host、通知、JNI。
   - **Python 核心（Chaquopy 17.2.0 / Python 3.12）**：MAVLink server/parser、飛控狀態機、容量管理、設定讀寫。
-  - **C++ NCNN JNI**：`nativeInit`、`nativeGate`（純海分類器）、`nativeDetect`（OBB 推論、旋轉框 NMS、JSON 輸出）。
+  - **C++ NCNN JNI**：透過 `OceanDetector` 包裝 `nativeInit`、`nativeGate`（純海分類器）、`nativeDetect`（OBB 推論、旋轉框 NMS、JSON 輸出）。
 - 模型推論流程：
   1. 將圖片縮成 224 做 MobileNetV3-Small 篩選。
   2. 機率 < 0.01 視為純海，不跑完整模型。

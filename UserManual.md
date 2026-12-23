@@ -229,7 +229,7 @@ python pipeline\src\export_ocean_classifier.py --copy-to-android
 - 方案 A：
   - Java 外殼：Activity/View、權限、無障礙服務 Android API、WakeLock、USB Host、通知、JNI。
   - Python 核心（Chaquopy 17.2.0 / Python 3.12）：MAVLink、飛控判定、容量管理、設定。
-  - C++ NCNN JNI：`nativeInit`、`nativeGate`、`nativeDetect`。
+  - C++ NCNN JNI：由 `OceanDetector` 包裝 `nativeInit`、`nativeGate`、`nativeDetect`。
 - NCNN 模型：
   - `assets\ocean_gate_224\`：MobileNetV3-Small 純海分類器（FP16，約 3MB，CPU）。
   - `assets\full_1280\`：YOLO11n-OBB 完整模型（1280 輸入，支援 Vulkan 時跑 GPU）。

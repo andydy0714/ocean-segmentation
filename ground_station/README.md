@@ -10,7 +10,10 @@
 |---|---|
 | `ground_station_camera_control.py` | 透過 `adb forward tcp:5760 tcp:5760` 連手機 TCP server，直接控制手機「相機拍照」開始/停止/查狀態 |
 | `simulated_flight_controller.py` | 透過 TCP 5760 模擬飛控送 MAVLink `HEARTBEAT`、`VFR_HUD`、`GLOBAL_POSITION_INT`，模擬起飛→盤旋→降落→上鎖 |
-| `docker_sitl_flight_test.py` | 使用 Docker ArduPilot SITL 完整模擬真實飛控（Wi-Fi TCP client，不需 adb forward），並自動設定/清理手機 |
+| `docker_sitl_flight_test.py` | 使用 Docker ArduPilot SITL 完整模擬真實飛控的主程式與 CLI（Wi-Fi TCP client，不需 adb forward） |
+| `sitl_common.py` | Docker SITL 測試共用常數、subprocess 與 Docker 容器控制 |
+| `sitl_phone.py` | adb 手機設定、無障礙服務重啟與 capture_log 輪詢 |
+| `sitl_mavlink.py` | MAVLink 控制端操作（EKF/GUIDED/解鎖/起飛/RTL/上鎖） |
 | `README.md` | 本文件 |
 
 電腦端依賴：

@@ -1,25 +1,13 @@
 package com.ocean.segmentation;
 
 import android.accessibilityservice.AccessibilityService;
-import android.app.Notification;
-import android.app.NotificationChannel;
-import android.app.NotificationManager;
-import android.app.PendingIntent;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
-import android.content.pm.PackageManager;
-import android.graphics.PixelFormat;
-import android.graphics.drawable.Icon;
-import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
-import android.provider.Settings;
-import android.view.Gravity;
-import android.view.View;
-import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 
@@ -51,8 +39,6 @@ public class CaptureAccessibilityService extends AccessibilityService {
     private static final int NOTIF_ERROR_ID = 1002;
     private static final long LOOP_TICK_MS = 200L;
     private static final long POLL_INTERVAL_MS = 400L;
-    // 螢幕 WakeLock 單次 timeout，狀態輪詢每 500ms 會刷新（飛控心跳或拍照中保持常亮）
-    private static final long WAKE_LOCK_TIMEOUT_MS = 15000L;
     // 飛控 watchdog 重試間隔與拍照迴圈停滯判定
     private static final long WATCHDOG_RETRY_MS = 3000L;
     private static final long LOOP_STALL_MS = 4000L;
@@ -97,8 +83,6 @@ public class CaptureAccessibilityService extends AccessibilityService {
     private long cameraForegroundAt = 0;
     private long lastLoopTickAt = 0;
     private long lastWatchdogStartAt = 0;
-    private long lastWakeRetryAt = 0;
-    private boolean wakeLockActive = false;
     private long lastRotationCheck = 0;
     private long lastPollAt = 0;
     private boolean pollInFlight = false;
@@ -111,14 +95,13 @@ public class CaptureAccessibilityService extends AccessibilityService {
     // 供 MAVLink 狀態回報使用
     private volatile boolean cameraForeground = false;
     private int wrongFormatCount = 0;
-    private PowerManager.WakeLock screenWakeLock;
-    private View overlayView;
-    private WindowManager overlayWindowManager;
-    private boolean overlayMissingLogged = false;
-    private UsbSerialBridge usbSerialBridge;
-    // 透過 Gateway 存取 Python 核心，避免 Service 直接依賴 PyBridge 細節
+    // 各項 Android 外殼職責拆成獨立控制器，Service 只負責生命週期與流程協調
     private MavlinkGateway mavlinkGateway;
     private PhotoStorageGateway photoStorage;
+    private ScreenWakeController screenWake;
+    private OverlayController overlay;
+    private CaptureNotificationController notifications;
+    private FcTransportCoordinator fcTransports;
     // Python MAVLink / 飛控 controller 回呼 Java 外殼
     private final MavlinkEvents mavlinkEvents = new MavlinkEvents() {
         // 接收飛控/MAVLink 的開始拍照事件，轉交主執行緒處理。
@@ -157,10 +140,10 @@ public class CaptureAccessibilityService extends AccessibilityService {
             // 收到飛控心跳或正在拍照時保持螢幕常亮，避免長時間拍照時黑屏
             boolean fcHeartbeat = mavlinkGateway != null
                     && mavlinkGateway.isHeartbeatActive();
-            updateScreenWake(fcHeartbeat || running);
+            screenWake.update(fcHeartbeat || running);
             runCaptureWatchdog();
             publishMavlinkStatus();
-            ensureOverlayIfPermitted();
+            overlay.ensureIfPermitted();
             statusHandler.postDelayed(this, 500L);
         }
     };
@@ -188,54 +171,6 @@ public class CaptureAccessibilityService extends AccessibilityService {
         }
     }
 
-    // 建立 1x1 透明、不可觸控的懸浮視窗；有可見 window 可取得 Android BALS 背景啟動豁免
-    private void ensureOverlayIfPermitted() {
-        if (overlayView != null) return;
-        try {
-            if (!Settings.canDrawOverlays(this)) {
-                if (!overlayMissingLogged) {
-                    overlayMissingLogged = true;
-                    SessionLog.log(this,
-                            "overlay permission missing (SYSTEM_ALERT_WINDOW)");
-                }
-                return;
-            }
-            if (overlayWindowManager == null) {
-                overlayWindowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
-            }
-            if (overlayWindowManager == null) return;
-            View view = new View(this);
-            view.setBackgroundColor(0x00000000);
-            int type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                    ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-                    : WindowManager.LayoutParams.TYPE_PHONE;
-            WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
-                    1, 1, type,
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                            | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-                            | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-                    PixelFormat.TRANSLUCENT);
-            lp.gravity = Gravity.TOP | Gravity.START;
-            overlayWindowManager.addView(view, lp);
-            overlayView = view;
-            SessionLog.log(this, "transparent overlay added for BALS exemption");
-        } catch (Exception e) {
-            SessionLog.log(this, "add overlay failed: " + e);
-        }
-    }
-
-    // 移除用於 BALS 背景開啟相機豁免的透明懸浮視窗。
-    private void removeOverlay() {
-        try {
-            if (overlayWindowManager != null && overlayView != null) {
-                overlayWindowManager.removeView(overlayView);
-                SessionLog.log(this, "transparent overlay removed");
-            }
-        } catch (Exception ignored) {
-        }
-        overlayView = null;
-    }
-
     // Service 建立時初始化執行緒、通知、MAVLink 與飛控傳輸。
     @Override
     public void onCreate() {
@@ -244,80 +179,15 @@ public class CaptureAccessibilityService extends AccessibilityService {
         worker = Executors.newSingleThreadExecutor();
         mavlinkGateway = new MavlinkGateway(this);
         photoStorage = new PhotoStorageGateway(this);
-        createNotificationChannel();
+        screenWake = new ScreenWakeController(this);
+        overlay = new OverlayController(this);
+        notifications = new CaptureNotificationController(this);
+        fcTransports = new FcTransportCoordinator(this, mavlinkGateway);
         // 真正 MAVLink server 與飛控狀態判定在 Python ocean_app.mavlink_bridge
         mavlinkGateway.start(mavlinkEvents);
-        startFcTransports();
-        ensureOverlayIfPermitted();
+        fcTransports.start();
+        overlay.ensureIfPermitted();
         statusHandler.postDelayed(statusPublisher, 0L);
-    }
-
-    // 真飛控連線：USB Host serial（USB OTG）＋ 可選 TCP client（模擬器/SITL 測試）
-    private void startFcTransports() {
-        try {
-            usbSerialBridge = new UsbSerialBridge(
-                    this, CaptureConfig.getFcSerialBaud(this), mavlinkGateway);
-            usbSerialBridge.start();
-        } catch (Exception e) {
-            SessionLog.log(this, "USB serial bridge start failed: " + e);
-        }
-        String host = null;
-        int port = 5760;
-        try {
-            // 測試/進階設定：files/fc_tcp.txt 放 host:port 或單行 host（預設 port 5760）
-            java.io.File cfgFile = new java.io.File(getFilesDir(), "fc_tcp.txt");
-            if (cfgFile.isFile()) {
-                String content = new String(java.nio.file.Files.readAllBytes(
-                        cfgFile.toPath()), java.nio.charset.StandardCharsets.UTF_8).trim();
-                String firstLine = content.split("\\r?\\n")[0].trim();
-                if (!firstLine.isEmpty()) {
-                    if (firstLine.contains(":")) {
-                        String[] parts = firstLine.split(":", 2);
-                        host = parts[0];
-                        port = Integer.parseInt(parts[1]);
-                    } else {
-                        host = firstLine;
-                    }
-                }
-            }
-            String h = host != null ? "" : CaptureConfig.getFcTcpHost(this);
-            if (h != null && !h.trim().isEmpty()) {
-                host = h.trim();
-                if (host.contains(":")) {
-                    String[] parts = host.split(":", 2);
-                    host = parts[0];
-                    port = Integer.parseInt(parts[1]);
-                } else {
-                    port = CaptureConfig.getFcTcpPort(this);
-                }
-            }
-            if (host == null && isEmulator()) {
-                // Android 模擬器可透過 10.0.2.2 連到 host 的 SITL TCP 5760
-                host = "10.0.2.2";
-                port = 5760;
-            }
-        } catch (Exception e) {
-            SessionLog.log(this, "FC TCP config parse failed: " + e);
-        }
-        if (host != null) {
-            SessionLog.log(this, "FC TCP client target=" + host + ":" + port);
-            mavlinkGateway.startTcpClient(host, port);
-        }
-    }
-
-    // 判斷目前是否在 Android 模擬器上執行（用於預設 TCP 飛控位址）。
-    private boolean isEmulator() {
-        try {
-            return Build.FINGERPRINT.startsWith("generic")
-                    || Build.FINGERPRINT.contains("emulator")
-                    || Build.MODEL.contains("Emulator")
-                    || Build.MODEL.contains("Android SDK")
-                    || Build.HARDWARE.contains("goldfish")
-                    || Build.HARDWARE.contains("ranchu")
-                    || Build.PRODUCT.contains("sdk");
-        } catch (Exception e) {
-            return false;
-        }
     }
 
     // 由飛控/地面站觸發開始拍照：檢查權限、喚醒螢幕並啟動流程。
@@ -327,7 +197,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
             SessionLog.log(this, reason + " aborted: no all-files permission");
             return;
         }
-        updateScreenWake(true);
+        screenWake.update(true);
         SessionLog.log(this, "START triggered by " + reason);
         startCapture();
         // 等螢幕真的亮起後才開啟原廠相機，避免剛亮屏就啟動相機造成 UI 還沒準備好
@@ -375,7 +245,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
                 resetRuntimeState();
             }
             lastLaunchAttempt = SystemClock.uptimeMillis();
-            showOngoingNotification("自動拍照中...");
+            notifications.showOngoing("自動拍照中...");
             scheduleLoop(0);
         }
     }
@@ -430,7 +300,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
         lastLaunchAttempt = SystemClock.uptimeMillis();
         SessionLog.log(this, "START capture loop interval="
                 + CaptureConfig.getIntervalMs(this) + "ms");
-        showOngoingNotification("自動拍照中...");
+        notifications.showOngoing("自動拍照中...");
         if (connected) {
             scheduleLoop(0);
         }
@@ -450,9 +320,9 @@ public class CaptureAccessibilityService extends AccessibilityService {
         mavlinkGateway.setCaptureRunning(false);
         publishMavlinkStatus();
         // 若飛控心跳仍在線，依「收到心跳就常亮」規則保留螢幕；否則立刻釋放 WakeLock
-        updateScreenWake(mavlinkGateway.isHeartbeatActive());
+        screenWake.update(mavlinkGateway.isHeartbeatActive());
         mainHandler.removeCallbacksAndMessages(null);
-        cancelOngoingNotification();
+        notifications.cancelOngoing();
         if (wasRunning) {
             SessionLog.log(this, "STOP capture loop reason=" + reason);
         }
@@ -507,66 +377,10 @@ public class CaptureAccessibilityService extends AccessibilityService {
         mavlinkGateway.setCaptureRunning(false);
         publishMavlinkStatus();
         // 飛控心跳仍在線時保持螢幕常亮，否則關閉 WakeLock
-        updateScreenWake(mavlinkGateway.isHeartbeatActive());
+        screenWake.update(mavlinkGateway.isHeartbeatActive());
         mainHandler.removeCallbacksAndMessages(null);
-        cancelOngoingNotification();
-        showErrorNotification(reason);
-    }
-
-    // 維持或關閉螢幕常亮 WakeLock：飛控心跳在線或拍照中設為 true，逾時會自動釋放
-    @SuppressWarnings("deprecation")
-    private void updateScreenWake(boolean keepOn) {
-        try {
-            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
-            if (pm == null) return;
-            long now = SystemClock.uptimeMillis();
-            if (keepOn) {
-                if (screenWakeLock == null) {
-                    screenWakeLock = pm.newWakeLock(
-                            PowerManager.SCREEN_BRIGHT_WAKE_LOCK
-                                    | PowerManager.ACQUIRE_CAUSES_WAKEUP,
-                            "OceanSeg:captureScreen");
-                    screenWakeLock.setReferenceCounted(false);
-                }
-                // 防護層：若拍照中/飛控心跳中螢幕仍被關閉，先釋放再重新 acquire，
-                // 讓 ACQUIRE_CAUSES_WAKEUP 能重新點亮螢幕，而不是只更新已持有的鎖
-                if (!pm.isInteractive() && screenWakeLock.isHeld()) {
-                    screenWakeLock.release();
-                    if (now - lastWakeRetryAt >= 5000L) {
-                        lastWakeRetryAt = now;
-                        SessionLog.log(this,
-                                "WATCHDOG: screen off while active -> reacquire wake lock");
-                    }
-                }
-                // 狀態輪詢每 500ms 會重新 acquire 刷新 timeout，螢幕保持恆亮
-                screenWakeLock.acquire(WAKE_LOCK_TIMEOUT_MS);
-                if (!wakeLockActive) {
-                    wakeLockActive = true;
-                    SessionLog.log(this, "screen wake lock ON (FC heartbeat or capturing)");
-                }
-            } else {
-                if (screenWakeLock != null && screenWakeLock.isHeld()) {
-                    screenWakeLock.release();
-                }
-                if (wakeLockActive) {
-                    wakeLockActive = false;
-                    SessionLog.log(this, "screen wake lock OFF");
-                }
-            }
-        } catch (Exception e) {
-            SessionLog.log(this, "updateScreenWake failed: " + e);
-        }
-    }
-
-    // 強制釋放螢幕 WakeLock（Service 銷毀時使用）。
-    private void releaseScreenWakeLock() {
-        try {
-            if (screenWakeLock != null && screenWakeLock.isHeld()) {
-                screenWakeLock.release();
-            }
-            wakeLockActive = false;
-        } catch (Exception ignored) {
-        }
+        notifications.cancelOngoing();
+        notifications.showError(reason);
     }
 
     // 安排下一次拍照狀態機檢查（延遲 delayMs 毫秒）。
@@ -605,7 +419,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
         PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
         if (pm != null && !pm.isInteractive()) {
             // 拍照中螢幕被關掉時主動重新觸發 WakeLock 點亮，再等下一輪狀態機
-            updateScreenWake(true);
+            screenWake.update(true);
             scheduleLoop(500L);
             return;
         }
@@ -840,7 +654,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
         SessionLog.log(this, "capture OK #" + count + " path=" + path
                 + " size=" + file.length() + " dims=" + wh[0] + "x" + wh[1]
                 + " elapsed=" + (now - pc.clickTime) + "ms");
-        showOngoingNotification("自動拍照中... 已拍 " + count
+        notifications.showOngoing("自動拍照中... 已拍 " + count
                 + " 張（" + wh[0] + "x" + wh[1] + "）");
     }
 
@@ -1026,104 +840,6 @@ public class CaptureAccessibilityService extends AccessibilityService {
         }
     }
 
-    // 建立前景服務通知通道（Android O 以上）。
-    private void createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationManager nm = (NotificationManager)
-                    getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm == null) return;
-            NotificationChannel channel = new NotificationChannel(
-                    CHANNEL_ID, "自動拍照狀態", NotificationManager.IMPORTANCE_LOW);
-            channel.setDescription("顯示自動拍照狀態與停止按鈕");
-            nm.createNotificationChannel(channel);
-        }
-    }
-
-    // 檢查是否有通知權限可顯示前景/錯誤通知。
-    private boolean canNotify() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-                && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED) {
-            return false;
-        }
-        NotificationManager nm = (NotificationManager)
-                getSystemService(Context.NOTIFICATION_SERVICE);
-        return nm != null && nm.areNotificationsEnabled();
-    }
-
-    // 顯示「自動拍照中」的持續性前景通知。
-    private void showOngoingNotification(String text) {
-        if (!canNotify()) return;
-        try {
-            Intent openIntent = new Intent(this, MainActivity.class);
-            openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-            PendingIntent contentIntent = PendingIntent.getActivity(
-                    this, 1, openIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-
-            Intent stopIntent = new Intent(this, CaptureAccessibilityService.class);
-            stopIntent.setAction(ACTION_STOP);
-            PendingIntent stopPending = PendingIntent.getService(
-                    this, 2, stopIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-
-            Notification.Action stopAction = new Notification.Action.Builder(
-                    Icon.createWithResource(this, android.R.drawable.ic_media_pause),
-                    "停止自動拍照", stopPending).build();
-
-            Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                    ? new Notification.Builder(this, CHANNEL_ID)
-                    : new Notification.Builder(this);
-            builder.setSmallIcon(android.R.drawable.ic_menu_camera)
-                    .setContentTitle("自動拍照 50MP")
-                    .setContentText(text)
-                    .setOngoing(true)
-                    .setOnlyAlertOnce(true)
-                    .setContentIntent(contentIntent)
-                    .addAction(stopAction);
-            NotificationManager nm = (NotificationManager)
-                    getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm != null) nm.notify(NOTIF_ONGOING_ID, builder.build());
-        } catch (Exception e) {
-            SessionLog.log(this, "showOngoingNotification failed: " + e);
-        }
-    }
-
-    // 顯示拍照錯誤通知並附上原因。
-    private void showErrorNotification(String message) {
-        if (!canNotify()) return;
-        try {
-            Intent openIntent = new Intent(this, MainActivity.class);
-            openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-            PendingIntent contentIntent = PendingIntent.getActivity(
-                    this, 3, openIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-            Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                    ? new Notification.Builder(this, CHANNEL_ID)
-                    : new Notification.Builder(this);
-            builder.setSmallIcon(android.R.drawable.stat_notify_error)
-                    .setContentTitle("自動拍照已停止")
-                    .setContentText(message)
-                    .setStyle(new Notification.BigTextStyle().bigText(message))
-                    .setAutoCancel(true)
-                    .setContentIntent(contentIntent);
-            NotificationManager nm = (NotificationManager)
-                    getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm != null) nm.notify(NOTIF_ERROR_ID, builder.build());
-        } catch (Exception ignored) {
-        }
-    }
-
-    // 取消正在顯示的拍照通知。
-    private void cancelOngoingNotification() {
-        try {
-            NotificationManager nm = (NotificationManager)
-                    getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm != null) nm.cancel(NOTIF_ONGOING_ID);
-        } catch (Exception ignored) {
-        }
-    }
-
     // AccessibilityService 事件回呼（本服務不使用事件內容，流程由狀態機驅動）。
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
@@ -1153,7 +869,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
         generation++;
         statusHandler.removeCallbacks(statusPublisher);
         mainHandler.removeCallbacksAndMessages(null);
-        cancelOngoingNotification();
+        notifications.cancelOngoing();
         if (worker != null) {
             worker.shutdownNow();
             worker = null;
@@ -1163,12 +879,16 @@ public class CaptureAccessibilityService extends AccessibilityService {
             mavlinkGateway.stopTcpClient();
             mavlinkGateway.stop();
         }
-        if (usbSerialBridge != null) {
-            usbSerialBridge.stop();
-            usbSerialBridge = null;
+        if (fcTransports != null) {
+            fcTransports.stop();
+            fcTransports = null;
         }
-        releaseScreenWakeLock();
-        removeOverlay();
+        if (screenWake != null) {
+            screenWake.release();
+        }
+        if (overlay != null) {
+            overlay.remove();
+        }
         connected = false;
         if (instance == this) {
             instance = null;

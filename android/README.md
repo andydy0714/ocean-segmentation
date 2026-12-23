@@ -69,7 +69,10 @@ android/
 │     │  ├─ CMakeLists.txt
 │     │  └─ yolo_obb_jni.cpp       NCNN JNI 推論/預處理/NMS
 │     ├─ java/com/ocean/segmentation/
-│     │  ├─ MainActivity.java              主畫面、選圖辨識、預覽、按鈕
+│     │  ├─ MainActivity.java              主畫面、選圖辨識流程、預覽、按鈕
+│     │  ├─ OceanDetector.java             JNI NCNN 推論包裝（nativeInit/Gate/Detect）
+│     │  ├─ ImageExifUtils.java            EXIF 解析、Orientation、Uri/JPEG 解碼
+│     │  ├─ OverlayRenderer.java           旋轉框/類別標籤繪製與物件數解析
 │     │  ├─ OceanApp.java                  Application 啟動 Python runtime、前後台回呼
 │     │  ├─ SettingsActivity.java          設定首頁
 │     │  ├─ AutoRecognizeSettingsActivity.java 自動辨識設定
@@ -82,6 +85,10 @@ android/
 │     │  ├─ ResultStore.java               結果與預覽圖片儲存
 │     │  ├─ AutoCaptureManager.java        Camera2 背景自動拍照
 │     │  ├─ CaptureAccessibilityService.java 原廠相機自動化與飛控整合核心
+│     │  ├─ ScreenWakeController.java      螢幕常亮 WakeLock 與熄屏重亮
+│     │  ├─ OverlayController.java         1×1 透明 overlay（BALS 豁免）
+│     │  ├─ CaptureNotificationController.java 拍照狀態/錯誤通知
+│     │  ├─ FcTransportCoordinator.java    飛控 USB/TCP 傳輸啟動與設定解析
 │     │  ├─ CameraUiHelper.java            原廠相機 UI 節點搜尋與點擊
 │     │  ├─ UsbSerialBridge.java           USB Host serial 讀寫
 │     │  ├─ UsbSerialTransport.java        USB serial 位元組傳輸介面
