@@ -368,11 +368,15 @@ adb install -r android\app\build\outputs\apk\debug\app-debug.apk
 - 狀態：`STATUSTEXT` 回 `CAP RUN=.. PRO=.. CAM=.. N=.. ERR=..`
 
 ### 目前限制：地面站 → 飛控 → 手機
-- 目前 USB/TCP 飛控 parser 只解析遙測（HEARTBEAT / GLOBAL_POSITION_INT），**尚未解析由飛控轉發的拍照 COMMAND_LONG，也未在此路徑回 ACK/STATUSTEXT**。
+- 目前已重構：USB/TCP 的 `StreamMavlinkParser` 與 `MavlinkServer` 共用 `CommandHandler`，兩條路徑都可以解析 `COMMAND_LONG` 並回 `COMMAND_ACK` / `STATUSTEXT`。
+- 尚未完成：
+  - 手機定期送 HEARTBEAT（camera component）給飛控
+  - 飛控韌體是否把地面站命令轉發到手機所接 TELEM/USB 埠（可能需要 FC Lua/router 設定）
+  - 地面站腳本改連飛控並指定 target component
 - 因此目前：
   - 電腦直接連手機 TCP 5760 可控制 start/stop/status。
   - 飛控解鎖自動觸發拍照已可用。
-  - 「地面站 → 飛控 → 手機」命令轉發還需補 App parser/ACK/HEARTBEAT 與飛控 routing 設定。
+  - 飛控若把拍照命令寫入 USB/TCP stream，手機 App 也會執行並回 ACK/STATUSTEXT。
 - 另外，手動按「相機拍照」後，若飛控解鎖再上鎖/落地，或手動開始時飛控心跳在線而後中斷 5 秒，飛控的停止事件也會停掉手動拍照（尚未區分 manual/FC 來源）。
 
 ---

@@ -1,6 +1,6 @@
-"""OceanSeg Python 容量管理模組。
+"""OceanSeg Python 容量管理模組（容量上限與 50MP 規則的單一來源）。
 
-規則與原本 Java StorageManager 相同：
+規則：
 - 本服務拍的照片總容量 > 190GB 或手機剩餘空間 < 5GB 時，在拍照前刪除照片
 - 只刪本服務記錄的照片，排除最新 3 張與 30 秒內修改的檔案，隨機挑一張刪除
 - 每張新照片記錄到 captured_files，最多嘗試 30 次刪除
@@ -15,23 +15,13 @@ import time
 from java import jclass
 
 from ocean_app import settings
+from ocean_app.log import log
 
 MAX_MEDIA_BYTES = 190 * 1024 * 1024 * 1024
 MIN_FREE_BYTES = 5 * 1024 * 1024 * 1024
 MIN_50MP_PIXELS = 40000000
 MAX_50MP_PIXELS = 60000000
 MAX_DELETE_ATTEMPTS = 30
-
-
-def log(context, message):
-    """寫入 SessionLog 或 logcat，記錄容量管理事件。"""
-    try:
-        jclass("com.ocean.segmentation.SessionLog").log(context, str(message))
-    except Exception:
-        try:
-            jclass("android.util.Log").i("OceanSegPy", str(message))
-        except Exception:
-            pass
 
 
 def has_all_files_permission(context):

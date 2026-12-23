@@ -1,12 +1,10 @@
 """OceanSeg Python 設定層：直接讀寫與 Android UI 共用的 SharedPreferences。
 
-鍵值與 Java 端 CaptureConfig 保持一致，讓 Java 外殼的設定頁與 Python 核心
-（拍照流程、MAVLink、飛控判定、容量管理）看到同一份設定。
+本模組是 SharedPreferences 名稱與鍵值的單一來源；Java 端透過 SettingsGateway
+呼叫，不再自行硬編碼 prefs 名稱或鍵值，避免兩邊定義漂移。
 """
 
 import json
-
-from java import jclass
 
 PREFS_NAME = "auto_capture_50mp_prefs"
 KEY_INTERVAL_MS = "interval_ms"
@@ -18,10 +16,15 @@ KEY_LAST_ERROR = "last_error"
 KEY_TAKEOFF_DELAY_MS = "takeoff_auto_start_delay_ms"
 KEY_CAPTURED_FILES_PY = "captured_files_py"
 KEY_CAPTURED_FILES_OLD = "captured_files"
+KEY_FC_TCP_HOST = "fc_tcp_host"
+KEY_FC_TCP_PORT = "fc_tcp_port"
+KEY_FC_SERIAL_BAUD = "fc_serial_baud"
 
 DEFAULT_INTERVAL_MS = 2000
 DEFAULT_ROTATION = 1  # Surface.ROTATION_90
 DEFAULT_TAKEOFF_DELAY_MS = 10000
+DEFAULT_FC_TCP_PORT = 5760
+DEFAULT_FC_SERIAL_BAUD = 57600
 
 
 def _prefs(context):
@@ -41,6 +44,40 @@ def get_interval_ms(context):
 def set_interval_ms(context, ms):
     """儲存拍照間隔設定。"""
     _prefs(context).edit().putLong(KEY_INTERVAL_MS, int(ms)).apply()
+
+
+def get_fc_tcp_host(context):
+    """讀取 TCP client 飛控主機位址（空字串表示未設定）。"""
+    try:
+        value = _prefs(context).getString(KEY_FC_TCP_HOST, "")
+        return str(value) if value is not None else ""
+    except Exception:
+        return ""
+
+
+def get_fc_tcp_port(context):
+    """讀取 TCP client 飛控埠，相容舊版以字串或整數儲存的值。"""
+    try:
+        prefs = _prefs(context)
+        raw = None
+        try:
+            raw = prefs.getString(KEY_FC_TCP_PORT, None)
+        except Exception:
+            raw = None
+        if raw is not None and str(raw).strip():
+            return int(str(raw).strip())
+        return int(prefs.getInt(KEY_FC_TCP_PORT, DEFAULT_FC_TCP_PORT))
+    except Exception:
+        return DEFAULT_FC_TCP_PORT
+
+
+def get_fc_serial_baud(context):
+    """讀取 USB serial baud rate（預設 57600）。"""
+    try:
+        value = int(_prefs(context).getInt(KEY_FC_SERIAL_BAUD, DEFAULT_FC_SERIAL_BAUD))
+        return value if value > 0 else DEFAULT_FC_SERIAL_BAUD
+    except Exception:
+        return DEFAULT_FC_SERIAL_BAUD
 
 
 def get_takeoff_delay_ms(context):

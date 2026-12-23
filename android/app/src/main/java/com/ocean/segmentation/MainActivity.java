@@ -93,6 +93,7 @@ public class MainActivity extends Activity {
     private final List<File> history = new ArrayList<>();
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private PhotoStorageGateway photoStorage;
     private AutoCaptureManager captureManager;
     private boolean capturing = false;
 
@@ -100,6 +101,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        photoStorage = new PhotoStorageGateway(this);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -443,7 +445,7 @@ public class MainActivity extends Activity {
 
     // 檢查相機拍照所需兩項權限（無障礙服務與所有檔案存取權）。
     private boolean hasStockCapturePermissions() {
-        return isStockAccessibilityEnabled() && StorageManager.hasAllFilesPermission(this);
+        return isStockAccessibilityEnabled() && photoStorage.hasAllFilesPermission();
     }
 
     // 依執行狀態更新相機拍照按鈕文字（相機拍照/停止相機拍照）。
@@ -528,7 +530,7 @@ public class MainActivity extends Activity {
     private void refreshStockPermissionStatus() {
         if (stockAccStatusView == null || stockFilesStatusView == null) return;
         boolean acc = isStockAccessibilityEnabled();
-        boolean files = StorageManager.hasAllFilesPermission(this);
+        boolean files = photoStorage.hasAllFilesPermission();
         stockAccStatusView.setText("無障礙服務：" + (acc ? "✅ 已開啟" : "❌ 未開啟"));
         stockFilesStatusView.setText("所有檔案存取權：" + (files ? "✅ 已開啟" : "❌ 未開啟"));
     }

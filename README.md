@@ -253,7 +253,7 @@ Docker SITL 一鍵測試（手機與電腦同 Wi-Fi）：
   - 支援 `MAV_CMD_IMAGE_START_CAPTURE (2000)`、`MAV_CMD_IMAGE_STOP_CAPTURE (2001)`、自訂狀態查詢 `31000`，回覆 `STATUSTEXT: CAP RUN=.. PRO=.. CAM=.. N=.. ERR=..`。
 
 ### 目前限制
-- **地面站 → 飛控 → 手機** 的轉發命令尚未完成：目前只有「地面站直接連手機 TCP 5760」會處理 `COMMAND_LONG`；USB/TCP 飛控 parser 目前只解析心跳/高度遙測，尚未解析從飛控轉發的拍照命令，也未在此路徑回覆 `COMMAND_ACK` / `STATUSTEXT`，手機也未定期送 HEARTBEAT 給飛控。
+- **地面站 → 飛控 → 手機** 尚未完整打通：`MavlinkServer` 與 `StreamMavlinkParser` 已共用 `CommandHandler`，USB/TCP 飛控路徑現在也能解析 `COMMAND_LONG`（2000/2001/31000）並回 `COMMAND_ACK` / `STATUSTEXT`；但仍缺手機定期送 HEARTBEAT、飛控端 MAVLink routing/Lua 設定與地面站改連飛控的腳本。
 - Samsung 原廠相機 UI 自動化依賴 One UI 的文字/控制項；系統相機 UI 改版可能需要調整 `CameraUiHelper`。
 - 真 50MP 只存在 Samsung 原廠相機專業模式；Android 標準 Camera2 API 在 S24 Ultra 上通常只到約 12.5MP。
 - 專業模式開啟 RAW 時單張 DNG 約 130～200MB；1 秒 1 張連續 15 分鐘約 135～180GB，容量、相機 RAW 處理速度與發熱都是限制，不保證 900 張全部入庫。

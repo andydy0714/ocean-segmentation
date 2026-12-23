@@ -5,7 +5,6 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.content.SharedPreferences;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbDeviceConnection;
 import android.hardware.usb.UsbManager;
@@ -32,6 +31,8 @@ public class UsbSerialBridge {
 
     private final Context context;
     private final UsbManager usbManager;
+    private final int baudRate;
+    private final UsbSerialTransport transport;
     private volatile boolean running = false;
     private Thread readThread;
     private UsbSerialPort activePort;
@@ -60,10 +61,12 @@ public class UsbSerialBridge {
         }
     };
 
-    // 建立 USB serial 橋接器並註冊 USB 廣播接收器。
-    public UsbSerialBridge(Context context) {
+    // 建立 USB serial 橋接器並註冊 USB 廣播接收器（baud 與 transport 由外部注入）。
+    public UsbSerialBridge(Context context, int baudRate, UsbSerialTransport transport) {
         this.context = context.getApplicationContext();
         this.usbManager = (UsbManager) this.context.getSystemService(Context.USB_SERVICE);
+        this.baudRate = baudRate > 0 ? baudRate : 57600;
+        this.transport = transport;
     }
 
     // 註冊 USB 廣播並嘗試開啟目前連接的 USB serial 裝置。
@@ -100,20 +103,9 @@ public class UsbSerialBridge {
         }
     }
 
-    // 從 SharedPreferences 讀取 USB serial 鮑率（預設 57600）。
-    private int getBaudRate() {
-        try {
-            SharedPreferences prefs = context.getSharedPreferences(
-                    "auto_capture_50mp_prefs", Context.MODE_PRIVATE);
-            return prefs.getInt("fc_serial_baud", 57600);
-        } catch (Exception e) {
-            return 57600;
-        }
-    }
-
     // 尋找 USB serial 驅動、要求權限並開啟 port，啟動讀取執行緒。
     private synchronized void tryConnect() {
-        if (!running || activePort != null || usbManager == null) return;
+        if (!running || activePort != null || usbManager == null || transport == null) return;
         try {
             List<UsbSerialDriver> drivers =
                     UsbSerialProber.getDefaultProber().findAllDrivers(usbManager);
@@ -149,7 +141,7 @@ public class UsbSerialBridge {
                 return;
             }
             UsbSerialPort port = ports.get(0);
-            int baud = getBaudRate();
+            int baud = baudRate;
             port.open(connection);
             port.setParameters(baud, 8, UsbSerialPort.STOPBITS_1,
                     UsbSerialPort.PARITY_NONE);
@@ -183,9 +175,9 @@ public class UsbSerialBridge {
                         int n = activePort.read(buf, 200);
                         if (n > 0) {
                             String hex = bytesToHex(buf, n);
-                            PyBridge.usbSerialFeedHex(hex);
+                            transport.feedHex(hex);
                         }
-                        String txHex = PyBridge.usbSerialTakeTxHex();
+                        String txHex = transport.takeTxHex();
                         if (txHex != null && !txHex.isEmpty()) {
                             byte[] out = hexToBytes(txHex);
                             if (out.length > 0 && activePort != null) {

@@ -43,8 +43,9 @@ pip install pymavlink
 ```text
 真飛控 USB / TELEM UART
   → UsbSerialBridge.java（USB Host serial 讀寫）
-  → PyBridge.usbSerialFeedHex()
-  → ocean_app/mavlink_bridge.py StreamMavlinkParser
+  → MavlinkGateway.feedHex()
+  → ocean_app/mavlink_stream.py StreamMavlinkParser
+  → ocean_app/command_handler.py 處理 COMMAND_LONG
   → ocean_app/flight_controller.py 判定 armed / 高度 / 延遲
   → MavlinkEvents.onCaptureStart / onCaptureStop
   → CaptureAccessibilityService 開始 / 停止「相機拍照」
@@ -58,19 +59,18 @@ pip install pymavlink
 - 飛控心跳在線時手機保持螢幕常亮（WakeLock）。
 - 飛控 watchdog：延遲已到但拍照未啟動，每 3 秒強制補啟動（手動停止除外）。
 
-### 目前尚未完成：地面站 → 飛控 → 手機
-目前手機的 USB/TCP 飛控 parser（`StreamMavlinkParser`）只解析遙測：
-- 已支援：`HEARTBEAT`、`GLOBAL_POSITION_INT`（相對高度）、`VFR_HUD`（忽略 AMSL）
+### 目前 GCS → 飛控 → 手機 狀態
+- 已重構：`StreamMavlinkParser`（USB/TCP）與 `MavlinkServer` 共用 `CommandHandler`，現在都能解析 `COMMAND_LONG`（2000/2001/31000）並透過各自 TX 佇列回 `COMMAND_ACK` / `STATUSTEXT`。
+- 已支援：`HEARTBEAT`、`GLOBAL_POSITION_INT`（相對高度）、`VFR_HUD`（忽略 AMSL）、`COMMAND_LONG`（拍照命令）。
 - **尚未支援**：
-  - 解析從飛控轉發來的 `COMMAND_LONG`（2000/2001/31000）
-  - 透過 USB/TCP 回覆 `COMMAND_ACK` / `STATUSTEXT`
-  - 定期送手機 HEARTBEAT（camera component）給飛控
-  - 上游 `COMMAND_LONG` 在 `MavlinkServer`（電腦直接連手機 TCP 5760）已支援，但飛控路徑尚未共用
+  - 手機定期送 HEARTBEAT（camera component）給飛控，讓飛控穩定辨識相機元件
+  - 飛控韌體 routing：確認地面站送到飛控的命令與 ACK/STATUSTEXT 是否會轉發到手機所接的 TELEM/USB 埠（可能需要 FC Lua/router 設定）
+  - 地面站腳本改連飛控並指定 target component（目前 `ground_station_camera_control.py` 是直接連手機 TCP 5760）
 
-因此目前可用的拍照控制路徑是：
+目前可用的拍照控制路徑：
 1. 電腦地面站直接連手機 TCP 5760（adb forward 或區網），用 `ground_station_camera_control.py`。
 2. 飛控解鎖自動觸發手機拍照（已實測 SITL）。
-3. 若要「地面站 → 飛控 → 手機」命令轉發，需再補 App parser/ACK/HEARTBEAT 與飛控端 routing 設定（見第 8 節）。
+3. 飛控若把 `COMMAND_LONG` 寫入 USB/TCP stream，手機 App 現在也會執行並回 ACK/STATUSTEXT。
 
 ---
 
@@ -264,13 +264,12 @@ adb forward tcp:5760 tcp:5760
 ## 8. 後續待完成（GCS → 飛控 → 手機）
 
 若要由地面站遠端發送拍照命令，經飛控再轉給手機，還缺：
-1. `StreamMavlinkParser` 解析來自飛控的 `COMMAND_LONG`（2000/2001/31000）
-2. 透過 USB/TCP TX queue 回 `COMMAND_ACK`、`STATUSTEXT`，並定期送手機 HEARTBEAT（camera component）
-3. 共用 `MavlinkServer` 與 `StreamMavlinkParser` 的命令處理邏輯，避免兩套行為不一致
-4. 手機端 SYSID/COMPID 身分設計（例如 sysid=1、compid=100）
-5. 地面站腳本改連飛控並指定 target component，接收 ACK/STATUSTEXT
-6. 飛控韌體 MAVLink routing 確認（ArduPilot 是否自動將指定 component 的命令與 ACK 在 GCS 埠與手機 TELEM 埠間轉發；若沒有需 FC Lua/router 設定）
-7. 遠端 START/STOP 與自動延遲/watchdog/手動停止的優先順序定義
+1. 手機定期送 HEARTBEAT（camera component，例如 sysid=1/compid=100）給飛控
+2. 手機端 SYSID/COMPID 身分設計與飛控端元件辨識
+3. 地面站腳本改連飛控並指定 target component，接收 ACK/STATUSTEXT
+4. 飛控韌體 MAVLink routing 確認（ArduPilot 是否自動將指定 component 的命令與 ACK 在 GCS 埠與手機 TELEM 埠間轉發；若沒有需 FC Lua/router 設定）
+5. 遠端 START/STOP 與自動延遲/watchdog/手動停止的優先順序定義
+（`StreamMavlinkParser` 解析 `COMMAND_LONG`、回 `COMMAND_ACK`/`STATUSTEXT` 與共用 `CommandHandler` 已在本次重構完成。）
 
 ---
 

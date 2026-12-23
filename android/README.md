@@ -31,10 +31,11 @@ Android 端分成三層：
 ┌─────────────────────────────────────────────────────────┐
 │ Java 外殼（Activity / View / 權限 / Service / JNI）      │
 │  MainActivity、CaptureAccessibilityService、             │
-│  UsbSerialBridge、CameraUiHelper、PyBridge...             │
+│  UsbSerialBridge、CameraUiHelper、Gateways...             │
 ├─────────────────────────────────────────────────────────┤
 │ Python 核心（Chaquopy，ocean_app）                       │
-│  mavlink_bridge、flight_controller、storage、settings    │
+│  flight_controller、mavlink_codec/stream/server、         │
+│  command_handler、storage、settings、log                 │
 ├─────────────────────────────────────────────────────────┤
 │ C++ NCNN JNI（yolo_obb_jni.cpp）                         │
 │  nativeInit / nativeGate / nativeDetect                 │
@@ -83,20 +84,28 @@ android/
 │     │  ├─ CaptureAccessibilityService.java 原廠相機自動化與飛控整合核心
 │     │  ├─ CameraUiHelper.java            原廠相機 UI 節點搜尋與點擊
 │     │  ├─ UsbSerialBridge.java           USB Host serial 讀寫
-│     │  ├─ CaptureConfig.java             設定常數與 Python settings 代理
-│     │  ├─ PyBridge.java                  Java → Python 橋接
+│     │  ├─ UsbSerialTransport.java        USB serial 位元組傳輸介面
+│     │  ├─ CaptureConfig.java             設定常數與 SettingsGateway 代理
+│     │  ├─ SettingsGateway.java           設定 Gateway（封裝 Python settings）
+│     │  ├─ MavlinkGateway.java            MAVLink/飛控 Gateway（含 USB transport）
+│     │  ├─ PhotoStorageGateway.java       容量管理 Gateway（封裝 Python storage）
+│     │  ├─ PyBridge.java                  Java → Python 低階橋接（僅 Gateway 使用）
 │     │  ├─ MavlinkEvents.java             飛控開始/停止回呼介面
 │     │  ├─ BootReceiver.java              開機廣播記錄
 │     │  ├─ SessionLog.java                logcat + capture_log.txt
-│     │  ├─ StorageManager.java            所有檔案存取權檢查
 │     │  └─ UiUtil.java                    系統列 padding / 返回箭頭
 │     └─ python/ocean_app/
 │        ├─ __init__.py
 │        ├─ main.py                 Python 啟動入口
-│        ├─ mavlink_bridge.py       MAVLink server/parser、TCP client、USB parser
-│        ├─ flight_controller.py    飛控狀態機與觸發判定
-│        ├─ storage.py              照片容量管理、DNG 尺寸解析、EXIF 正規化
-│        └─ settings.py             SharedPreferences 讀寫
+│        ├─ mavlink_bridge.py       MAVLink 入口 facade（保留 Java 呼叫 API）
+│        ├─ mavlink_codec.py        MAVLink 常數/CRC/pack_v1/frame parser
+│        ├─ command_handler.py      共用 COMMAND_LONG 命令處理
+│        ├─ mavlink_stream.py       USB/TCP StreamMavlinkParser
+│        ├─ mavlink_server.py       手機 TCP 5760 server
+│        ├─ flight_controller.py    飛控狀態機（可注入 clock/settings/logger）
+│        ├─ storage.py              容量管理、DNG 尺寸解析、EXIF 正規化（單一來源）
+│        ├─ settings.py             SharedPreferences 名稱/鍵值與讀寫（單一來源）
+│        └─ log.py                  SessionLog/logcat 共用日誌
 ├─ build.gradle.kts
 ├─ settings.gradle.kts
 └─ gradlew.bat
@@ -277,18 +286,18 @@ android/
 3. **USB Host serial（真飛控）**
    - `UsbSerialBridge` 註冊 USB 廣播，使用 `UsbSerialProber.getDefaultProber()` 探測 CDC ACM / FTDI / CP2102 / CH340 等。
    - 第一次接上需允許 USB 權限。
-   - baud 從 SharedPreferences `fc_serial_baud` 讀取，預設 `57600`。
-   - 讀到 bytes 轉 hex → `PyBridge.usbSerialFeedHex()` → Python `StreamMavlinkParser("usb-serial")`。
-   - Python TX bytes 轉 hex → `PyBridge.usbSerialTakeTxHex()` → USB 寫回。
+   - baud 由 `SettingsGateway` 讀取 `fc_serial_baud`，預設 `57600`。
+   - 讀到 bytes 轉 hex → `MavlinkGateway.feedHex()` → Python `StreamMavlinkParser("usb-serial")`。
+   - Python TX bytes 轉 hex → `MavlinkGateway.takeTxHex()` → USB 寫回。
+   - `StreamMavlinkParser` 與 `MavlinkServer` 共用 `CommandHandler`，USB/TCP 飛控路徑現在也會處理 `COMMAND_LONG` 並回 `COMMAND_ACK` / `STATUSTEXT`。
    - 飛控接線：TX↔RX、RX↔TX、GND↔GND；USB-to-UART 用 3.3V 邏輯，通常不接 VCC。
 
-#### 目前未完成（GCS → 飛控 → 手機）
-- 目前 `MavlinkServer` 只處理「電腦直接連手機 TCP 5760」的命令。
-- 若要走「地面站 → 飛控 → 手機」：
-  - `StreamMavlinkParser` 需新增解析 `COMMAND_LONG`（2000/2001/31000）並透過 TX 回 `COMMAND_ACK`/`STATUSTEXT`
-  - 手機需以相機 component 身分（如 sysid/comp 100）定期送 HEARTBEAT
-  - 需確認飛控韌體是否會將命令轉發到手機所接的 TELEM/USB 埠
-  - 地面站腳本要改連飛控並指定 target component
+#### 目前 GCS → 飛控 → 手機 狀態
+- `StreamMavlinkParser` 與 `MavlinkServer` 已共用 `CommandHandler`，可解析 `COMMAND_LONG`（2000/2001/31000）並透過 TX 回 `COMMAND_ACK` / `STATUSTEXT`。
+- 尚未完成：
+  - 手機以相機 component 身分（如 sysid/comp 100）定期送 HEARTBEAT 給飛控
+  - 飛控韌體是否會把地面站命令轉發到手機所接的 TELEM/USB 埠（需 FC routing/Lua 設定確認）
+  - 地面站腳本改連飛控並指定 target component
 - 詳細缺口見 `ground_station/README.md`。
 
 ---

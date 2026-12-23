@@ -204,6 +204,21 @@ public final class PyBridge {
         settingsSet("set_takeoff_delay_ms", context, ms);
     }
 
+    // 讀取 TCP client 飛控主機位址。
+    public static String getFcTcpHost(Context context) {
+        return settingsGetString("get_fc_tcp_host", context, "");
+    }
+
+    // 讀取 TCP client 飛控埠。
+    public static int getFcTcpPort(Context context) {
+        return settingsGetInt("get_fc_tcp_port", context, 5760);
+    }
+
+    // 讀取 USB serial baud rate。
+    public static int getFcSerialBaud(Context context) {
+        return settingsGetInt("get_fc_serial_baud", context, 57600);
+    }
+
     // 讀取橫向照片方向設定。
     public static int getUserRotation(Context context) {
         return settingsGetInt("get_user_rotation", context, 1);
@@ -303,15 +318,25 @@ public final class PyBridge {
         }
     }
 
+    // 檢查 Android 是否已授予所有檔案存取權（實作在 Python storage）。
+    public static boolean storageHasAllFilesPermission(Context context) {
+        try {
+            return module("ocean_app.storage")
+                    .callAttr("has_all_files_permission", context).toBoolean();
+        } catch (Exception e) {
+            Log.e(TAG, "storageHasAllFilesPermission failed", e);
+            return false;
+        }
+    }
+
     // 透過 Python 判斷寬高是否符合 50MP 範圍。
     public static boolean storageIs50Mp(int width, int height) {
         try {
             return module("ocean_app.storage")
                     .callAttr("is_50mp", width, height).toBoolean();
         } catch (Exception e) {
-            long pixels = (long) width * (long) height;
-            return pixels >= CaptureConfig.MIN_50MP_PIXELS
-                    && pixels <= CaptureConfig.MAX_50MP_PIXELS;
+            Log.e(TAG, "storageIs50Mp failed", e);
+            return false;
         }
     }
 

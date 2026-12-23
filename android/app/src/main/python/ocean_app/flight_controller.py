@@ -1,11 +1,7 @@
-"""OceanSeg Python 飛控狀態判定與自動拍照觸發。"""
+"""OceanSeg Python 飛控狀態判定與自動拍照觸發（純狀態機，不依賴 Android API）。"""
 
 import threading
 import time
-
-from java import jclass
-
-from ocean_app import settings
 
 # 高度 1m 只代表「實際飛過」，之後才能在 <=0.5m 提前判定降落；解鎖拍照計時不看高度
 TAKEOFF_ALT_M = 1.0
@@ -16,10 +12,13 @@ TELEMETRY_TIMEOUT_SEC = 5.0
 
 class FlightController:
     """飛控狀態控制器：追蹤 armed/高度並決定自動開始與停止拍照時機。"""
-    def __init__(self, context, sink):
-        """初始化飛控狀態、計時器、鎖與回呼物件。"""
-        self.context = context
+
+    def __init__(self, sink, delay_ms_provider, logger=None, clock=time.monotonic):
+        """初始化飛控狀態、計時器、鎖與注入的設定/日誌/時鐘。"""
         self.sink = sink
+        self.delay_ms_provider = delay_ms_provider or (lambda: 10000)
+        self.logger = logger
+        self._clock = clock
         self.lock = threading.RLock()
         self.armed = False
         self.altitude = 0.0
@@ -35,18 +34,23 @@ class FlightController:
         self.waiting_disarm = False
 
     def _log(self, message):
-        """同時寫入 Android SessionLog（失敗時退回 logcat）。"""
-        try:
-            jclass("com.ocean.segmentation.SessionLog").log(self.context, str(message))
-        except Exception:
+        """呼叫注入的 logger（沒有設定時忽略）。"""
+        if callable(self.logger):
             try:
-                jclass("android.util.Log").i("OceanSegPy", str(message))
+                self.logger(str(message))
             except Exception:
                 pass
 
+    def _delay_ms(self):
+        """取得目前「解鎖電機之後多久開始拍照」設定（毫秒）。"""
+        try:
+            return int(self.delay_ms_provider())
+        except Exception:
+            return 10000
+
     def on_telemetry(self, armed, altitude):
         """接收飛控 armed 與高度更新，判斷解鎖起飛、降落與高度里程碑。"""
-        now = time.monotonic()
+        now = self._clock()
         try:
             armed = bool(armed)
             altitude = float(altitude)
@@ -68,9 +72,8 @@ class FlightController:
                 self.takeoff_at = now
                 self.auto_started = False
                 self.landing_at = 0.0
-                delay_ms = settings.get_takeoff_delay_ms(self.context)
                 self._log("FC armed/takeoff detected armed=%s alt=%s autoStartDelayMs=%d"
-                          % (armed, altitude, delay_ms))
+                          % (armed, altitude, self._delay_ms()))
             if self.airborne:
                 landed_cond = (not armed) or (self.has_flown and altitude <= LANDING_ALT_M)
                 if landed_cond:
@@ -88,13 +91,13 @@ class FlightController:
 
     def heartbeat_active(self):
         """回傳目前是否持續收到飛控 MAVLink 遙測/心跳（用於保持螢幕常亮）。"""
-        now = time.monotonic()
+        now = self._clock()
         with self.lock:
             return self._link_active_locked(now)
 
     def capture_watchdog_needed(self):
         """判斷飛控是否處於「已解鎖且延遲已到、應該在拍照」的狀態。"""
-        now = time.monotonic()
+        now = self._clock()
         with self.lock:
             # 飛控連線中斷時不可強制重啟拍照，避免失聯後反覆開相機
             if not self._link_active_locked(now):
@@ -104,12 +107,12 @@ class FlightController:
             landed_cond = self.has_flown and self.altitude <= LANDING_ALT_M
             if landed_cond:
                 return False
-            delay_sec = settings.get_takeoff_delay_ms(self.context) / 1000.0
+            delay_sec = self._delay_ms() / 1000.0
             return (now - self.takeoff_at) >= delay_sec
 
     def set_running(self, running):
         """同步目前是否正在拍照，決定飛控失聯保護是否生效。"""
-        now = time.monotonic()
+        now = self._clock()
         with self.lock:
             self.running = bool(running)
             if self.running:
@@ -125,7 +128,7 @@ class FlightController:
 
     def tick(self):
         """週期檢查起飛延遲、降落確認與遙測逾時，回呼開始/停止拍照。"""
-        now = time.monotonic()
+        now = self._clock()
         action = None
         reason = None
         with self.lock:
@@ -149,7 +152,7 @@ class FlightController:
                             reason = "FC landed"
                 else:
                     self.landing_at = 0.0
-                    delay_sec = settings.get_takeoff_delay_ms(self.context) / 1000.0
+                    delay_sec = self._delay_ms() / 1000.0
                     if not self.auto_started and now - self.takeoff_at >= delay_sec:
                         self.auto_started = True
                         self._log("FC takeoff delay elapsed -> auto start capture")

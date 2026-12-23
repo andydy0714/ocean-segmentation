@@ -116,6 +116,9 @@ public class CaptureAccessibilityService extends AccessibilityService {
     private WindowManager overlayWindowManager;
     private boolean overlayMissingLogged = false;
     private UsbSerialBridge usbSerialBridge;
+    // 透過 Gateway 存取 Python 核心，避免 Service 直接依賴 PyBridge 細節
+    private MavlinkGateway mavlinkGateway;
+    private PhotoStorageGateway photoStorage;
     // Python MAVLink / 飛控 controller 回呼 Java 外殼
     private final MavlinkEvents mavlinkEvents = new MavlinkEvents() {
         // 接收飛控/MAVLink 的開始拍照事件，轉交主執行緒處理。
@@ -152,7 +155,8 @@ public class CaptureAccessibilityService extends AccessibilityService {
         @Override
         public void run() {
             // 收到飛控心跳或正在拍照時保持螢幕常亮，避免長時間拍照時黑屏
-            boolean fcHeartbeat = PyBridge.isFcHeartbeatActive();
+            boolean fcHeartbeat = mavlinkGateway != null
+                    && mavlinkGateway.isHeartbeatActive();
             updateScreenWake(fcHeartbeat || running);
             runCaptureWatchdog();
             publishMavlinkStatus();
@@ -165,7 +169,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
     private void runCaptureWatchdog() {
         long now = SystemClock.uptimeMillis();
         if (!running) {
-            if (PyBridge.isFcCaptureWatchdogNeeded()
+            if (mavlinkGateway != null && mavlinkGateway.isCaptureWatchdogNeeded()
                     && !CaptureConfig.isStoppedByUser(this)
                     && now - lastWatchdogStartAt >= WATCHDOG_RETRY_MS) {
                 lastWatchdogStartAt = now;
@@ -238,9 +242,11 @@ public class CaptureAccessibilityService extends AccessibilityService {
         super.onCreate();
         instance = this;
         worker = Executors.newSingleThreadExecutor();
+        mavlinkGateway = new MavlinkGateway(this);
+        photoStorage = new PhotoStorageGateway(this);
         createNotificationChannel();
         // 真正 MAVLink server 與飛控狀態判定在 Python ocean_app.mavlink_bridge
-        PyBridge.startMavlink(this, mavlinkEvents);
+        mavlinkGateway.start(mavlinkEvents);
         startFcTransports();
         ensureOverlayIfPermitted();
         statusHandler.postDelayed(statusPublisher, 0L);
@@ -249,7 +255,8 @@ public class CaptureAccessibilityService extends AccessibilityService {
     // 真飛控連線：USB Host serial（USB OTG）＋ 可選 TCP client（模擬器/SITL 測試）
     private void startFcTransports() {
         try {
-            usbSerialBridge = new UsbSerialBridge(this);
+            usbSerialBridge = new UsbSerialBridge(
+                    this, CaptureConfig.getFcSerialBaud(this), mavlinkGateway);
             usbSerialBridge.start();
         } catch (Exception e) {
             SessionLog.log(this, "USB serial bridge start failed: " + e);
@@ -273,18 +280,15 @@ public class CaptureAccessibilityService extends AccessibilityService {
                     }
                 }
             }
-            android.content.SharedPreferences prefs = getSharedPreferences(
-                    "auto_capture_50mp_prefs", MODE_PRIVATE);
-            String h = host != null ? "" : prefs.getString("fc_tcp_host", "");
+            String h = host != null ? "" : CaptureConfig.getFcTcpHost(this);
             if (h != null && !h.trim().isEmpty()) {
                 host = h.trim();
-                String p = prefs.getString("fc_tcp_port", "");
-                if (p != null && !p.trim().isEmpty()) {
-                    port = Integer.parseInt(p.trim());
-                } else if (host.contains(":")) {
+                if (host.contains(":")) {
                     String[] parts = host.split(":", 2);
                     host = parts[0];
                     port = Integer.parseInt(parts[1]);
+                } else {
+                    port = CaptureConfig.getFcTcpPort(this);
                 }
             }
             if (host == null && isEmulator()) {
@@ -297,7 +301,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
         }
         if (host != null) {
             SessionLog.log(this, "FC TCP client target=" + host + ":" + port);
-            PyBridge.startFcTcpClient(host, port);
+            mavlinkGateway.startTcpClient(host, port);
         }
     }
 
@@ -319,7 +323,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
     // 由飛控/地面站觸發開始拍照：檢查權限、喚醒螢幕並啟動流程。
     private void startCaptureFromTrigger(String reason) {
         if (running) return;
-        if (!StorageManager.hasAllFilesPermission(this)) {
+        if (!photoStorage.hasAllFilesPermission()) {
             SessionLog.log(this, reason + " aborted: no all-files permission");
             return;
         }
@@ -354,7 +358,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
     // 把目前狀態交給 Python MAVLink server 回報地面站
     private void publishMavlinkStatus() {
         String err = CaptureConfig.getLastError(this);
-        PyBridge.publishMavlinkStatus(running, proStage, cameraForeground,
+        mavlinkGateway.publishStatus(running, proStage, cameraForeground,
                 CaptureConfig.getCaptureCount(this), !err.isEmpty());
     }
 
@@ -421,7 +425,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
         running = true;
         generation++;
         resetRuntimeState();
-        PyBridge.setCaptureRunning(true);
+        mavlinkGateway.setCaptureRunning(true);
         publishMavlinkStatus();
         lastLaunchAttempt = SystemClock.uptimeMillis();
         SessionLog.log(this, "START capture loop interval="
@@ -443,10 +447,10 @@ public class CaptureAccessibilityService extends AccessibilityService {
         CaptureConfig.setStoppedByUser(this, true);
         boolean wasCameraForeground = cameraForeground;
         cameraForeground = false;
-        PyBridge.setCaptureRunning(false);
+        mavlinkGateway.setCaptureRunning(false);
         publishMavlinkStatus();
         // 若飛控心跳仍在線，依「收到心跳就常亮」規則保留螢幕；否則立刻釋放 WakeLock
-        updateScreenWake(PyBridge.isFcHeartbeatActive());
+        updateScreenWake(mavlinkGateway.isHeartbeatActive());
         mainHandler.removeCallbacksAndMessages(null);
         cancelOngoingNotification();
         if (wasRunning) {
@@ -500,10 +504,10 @@ public class CaptureAccessibilityService extends AccessibilityService {
         CaptureConfig.setStoppedByUser(this, true);
         CaptureConfig.setLastError(this, reason);
         cameraForeground = false;
-        PyBridge.setCaptureRunning(false);
+        mavlinkGateway.setCaptureRunning(false);
         publishMavlinkStatus();
         // 飛控心跳仍在線時保持螢幕常亮，否則關閉 WakeLock
-        updateScreenWake(PyBridge.isFcHeartbeatActive());
+        updateScreenWake(mavlinkGateway.isHeartbeatActive());
         mainHandler.removeCallbacksAndMessages(null);
         cancelOngoingNotification();
         showErrorNotification(reason);
@@ -594,7 +598,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
             running = false;
             return;
         }
-        if (!StorageManager.hasAllFilesPermission(this)) {
+        if (!photoStorage.hasAllFilesPermission()) {
             fatalStop("缺少「所有檔案存取權」權限");
             return;
         }
@@ -682,7 +686,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
             return;
         }
 
-        String storageError = PyBridge.storagePrepare(this);
+        String storageError = photoStorage.prepareForCapture();
         if (storageError != null) {
             fatalStop(storageError);
             return;
@@ -715,7 +719,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
         PendingCapture pc = new PendingCapture();
         pc.clickTime = SystemClock.uptimeMillis();
         pc.candidates = new ArrayList<>();
-        String camDirPath = PyBridge.storageCameraDir();
+        String camDirPath = photoStorage.cameraDir();
         if (camDirPath == null) {
             camDirPath = android.os.Environment.getExternalStoragePublicDirectory(
                     android.os.Environment.DIRECTORY_DCIM).getAbsolutePath() + "/Camera";
@@ -804,9 +808,9 @@ public class CaptureAccessibilityService extends AccessibilityService {
     // 處理新拍到的照片：檢查 50MP、正規化 EXIF、登記容量並更新計數。
     private void onPhotoSaved(PendingCapture pc, File file) {
         String path = file.getAbsolutePath();
-        int[] wh = PyBridge.storageReadSize(path);
+        int[] wh = photoStorage.readSize(path);
         if (wh == null) wh = new int[]{0, 0};
-        if (!PyBridge.storageIs50Mp(wh[0], wh[1])) {
+        if (!photoStorage.is50Mp(wh[0], wh[1])) {
             // 可能點到其他模式（例如影片）或 50MP 設定跑掉：刪掉這張錯誤照片並重新進專業模式
             wrongFormatCount++;
             SessionLog.log(this, "photo not 50MP dims=" + wh[0] + "x" + wh[1]
@@ -827,8 +831,8 @@ public class CaptureAccessibilityService extends AccessibilityService {
         }
         wrongFormatCount = 0;
         // 修正 Samsung 相機可能寫入的直向 EXIF Orientation，讓照片以橫向顯示
-        PyBridge.storageNormalizeExif(this, path, CaptureConfig.getUserRotation(this));
-        PyBridge.storageRegister(this, path);
+        photoStorage.normalizeExif(path, CaptureConfig.getUserRotation(this));
+        photoStorage.registerCaptured(path);
         long now = SystemClock.uptimeMillis();
         lastSuccessAt = now;
         long count = CaptureConfig.getCaptureCount(this) + 1L;
@@ -1154,9 +1158,11 @@ public class CaptureAccessibilityService extends AccessibilityService {
             worker.shutdownNow();
             worker = null;
         }
-        PyBridge.setCaptureRunning(false);
-        PyBridge.stopFcTcpClient();
-        PyBridge.stopMavlink();
+        if (mavlinkGateway != null) {
+            mavlinkGateway.setCaptureRunning(false);
+            mavlinkGateway.stopTcpClient();
+            mavlinkGateway.stop();
+        }
         if (usbSerialBridge != null) {
             usbSerialBridge.stop();
             usbSerialBridge = null;
