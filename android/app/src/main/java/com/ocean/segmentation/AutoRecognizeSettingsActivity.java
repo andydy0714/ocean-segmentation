@@ -45,12 +45,12 @@ public class AutoRecognizeSettingsActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, 2));
 
         // 自動辨識開關（最上方）：關閉時不推論，只在預覽區顯示原圖
-        root.addView(makeSwitchRow("自動辨識", ResultStore.isAutoRecognize(this),
+        root.addView(makeSwitchRow("自動辨識", AppPreferences.isAutoRecognize(this),
                 new CompoundButton.OnCheckedChangeListener() {
                     // 切換是否啟用自動辨識。
                     @Override
                     public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
-                        ResultStore.setAutoRecognize(AutoRecognizeSettingsActivity.this, isChecked);
+                        AppPreferences.setAutoRecognize(AutoRecognizeSettingsActivity.this, isChecked);
                     }
                 }));
         root.addView(makeHint("開啟後，選擇的圖片與自動拍照的照片會進入推論流程，"
@@ -63,12 +63,12 @@ public class AutoRecognizeSettingsActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, 2));
 
         // 自動辨識儲存開關
-        root.addView(makeSwitchRow("自動辨識儲存", ResultStore.isAutoSave(this),
+        root.addView(makeSwitchRow("自動辨識儲存", AppPreferences.isAutoSave(this),
                 new CompoundButton.OnCheckedChangeListener() {
                     // 切換辨識後是否自動儲存結果。
                     @Override
                     public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
-                        ResultStore.setAutoSave(AutoRecognizeSettingsActivity.this, isChecked);
+                        AppPreferences.setAutoSave(AutoRecognizeSettingsActivity.this, isChecked);
                     }
                 }));
         root.addView(makeHint("開啟後，每次辨識出物件的結果圖片與對應 JSON 會自動儲存到 App 的"

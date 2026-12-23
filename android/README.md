@@ -82,7 +82,9 @@ android/
 │     │  ├─ ViewerActivity.java            圖片檢視
 │     │  ├─ ImagePagerAdapter.java         主頁/Viewer 圖片分頁
 │     │  ├─ ZoomImageView.java             縮放/拖曳/雙擊
-│     │  ├─ ResultStore.java               結果與預覽圖片儲存
+│     │  ├─ ResultStore.java               結果/預覽/原圖檔案儲存與容量裁切
+│     │  ├─ AppPreferences.java            Java-only 設定（自動辨識/Camera2 自動拍照）
+│     │  ├─ ProModeController.java         原廠相機專業模式切換狀態機
 │     │  ├─ AutoCaptureManager.java        Camera2 背景自動拍照
 │     │  ├─ CaptureAccessibilityService.java 原廠相機自動化與飛控整合核心
 │     │  ├─ ScreenWakeController.java      螢幕常亮 WakeLock 與熄屏重亮

@@ -610,7 +610,7 @@ public class MainActivity extends Activity {
         Uri uri = data.getData();
         try {
             // 自動辨識關閉：不進推論流程，直接把選擇的原圖（縮成預覽尺寸）加入預覽區
-            if (!ResultStore.isAutoRecognize(this)) {
+            if (!AppPreferences.isAutoRecognize(this)) {
                 ImageExifUtils.ExifData exif = ImageExifUtils.readExifData(this, uri);
                 Bitmap original = ImageExifUtils.decodeSampled(this, uri, 1600);
                 original = ImageExifUtils.applyOrientation(original, exif.orientation);
@@ -704,7 +704,7 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {
         }
         String display = timing;
-        if (count > 0 && ResultStore.isAutoSave(this)) {
+        if (count > 0 && AppPreferences.isAutoSave(this)) {
             try {
                 ResultStore.saveResult(this, overlay, json);
                 display = timing + "，已儲存";
@@ -830,7 +830,7 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) {
             }
             // 自動辨識關閉：不推論，直接把自動拍照原圖（縮成預覽尺寸）加入預覽區
-            if (!ResultStore.isAutoRecognize(this)) {
+            if (!AppPreferences.isAutoRecognize(this)) {
                 Bitmap original = ImageExifUtils.decodeJpegBytes(jpeg, 1600);
                 original = ImageExifUtils.applyOrientation(original, orientation);
                 if (original == null) return;

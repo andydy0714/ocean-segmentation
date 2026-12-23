@@ -154,8 +154,8 @@ public class AutoCaptureManager {
         StreamConfigurationMap map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
         Size[] sizes = map != null ? map.getOutputSizes(ImageFormat.JPEG) : null;
         if (sizes == null || sizes.length == 0) return new Size(4000, 3000);
-        int wantW = ResultStore.getCaptureWidth(context);
-        int wantH = ResultStore.getCaptureHeight(context);
+        int wantW = AppPreferences.getCaptureWidth(context);
+        int wantH = AppPreferences.getCaptureHeight(context);
         if (wantW > 0 && wantH > 0) {
             for (Size s : sizes) {
                 if (s.getWidth() == wantW && s.getHeight() == wantH) return s;
@@ -180,8 +180,8 @@ public class AutoCaptureManager {
         running = true;
         captureTriggered = false;
         // 讀取最新間隔與快門設定，計時器從本次啟動重新計算
-        intervalMs = Math.max(1, ResultStore.getCaptureInterval(context)) * 1000;
-        targetExposureNs = ResultStore.getCaptureShutterNs(context);
+        intervalMs = Math.max(1, AppPreferences.getCaptureInterval(context)) * 1000;
+        targetExposureNs = AppPreferences.getCaptureShutterNs(context);
         cameraThread = new HandlerThread("AutoCapture");
         cameraThread.start();
         cameraHandler = new Handler(cameraThread.getLooper());
@@ -285,7 +285,7 @@ public class AutoCaptureManager {
                                 buffer.get(bytes);
                                 if (running) {
                                     // 若開啟自動拍照儲存，先在背景執行緒把原始 JPEG 寫入 auto_capture_image
-                                    if (ResultStore.isAutoCaptureSave(context)) {
+                                    if (AppPreferences.isAutoCaptureSave(context)) {
                                         try {
                                             ResultStore.saveAutoCapture(context, bytes);
                                         } catch (Exception ignored) {

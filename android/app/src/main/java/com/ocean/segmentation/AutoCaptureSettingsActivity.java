@@ -78,12 +78,12 @@ public class AutoCaptureSettingsActivity extends Activity {
         saveRow.addView(saveLabel, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         Switch saveToggle = new Switch(this);
-        saveToggle.setChecked(ResultStore.isAutoCaptureSave(this));
+        saveToggle.setChecked(AppPreferences.isAutoCaptureSave(this));
         saveToggle.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
             // 切換自動拍照是否儲存照片。
             @Override
             public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
-                ResultStore.setAutoCaptureSave(AutoCaptureSettingsActivity.this, isChecked);
+                AppPreferences.setAutoCaptureSave(AutoCaptureSettingsActivity.this, isChecked);
             }
         });
         saveRow.addView(saveToggle);
@@ -119,7 +119,7 @@ public class AutoCaptureSettingsActivity extends Activity {
                 this, android.R.layout.simple_spinner_item, INTERVAL_LABELS);
         intervalAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         intervalSpinner.setAdapter(intervalAdapter);
-        int currentInterval = ResultStore.getCaptureInterval(this);
+        int currentInterval = AppPreferences.getCaptureInterval(this);
         int selectedIdx = 0;
         for (int i = 0; i < INTERVAL_VALUES.length; i++) {
             if (INTERVAL_VALUES[i] == currentInterval) selectedIdx = i;
@@ -129,7 +129,7 @@ public class AutoCaptureSettingsActivity extends Activity {
             // 儲存拍照間隔設定。
             @Override
             public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
-                ResultStore.setCaptureInterval(AutoCaptureSettingsActivity.this,
+                AppPreferences.setCaptureInterval(AutoCaptureSettingsActivity.this,
                         INTERVAL_VALUES[pos]);
             }
 
@@ -182,7 +182,7 @@ public class AutoCaptureSettingsActivity extends Activity {
                 this, android.R.layout.simple_spinner_item, SHUTTER_LABELS);
         shutterAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         shutterSpinner.setAdapter(shutterAdapter);
-        long currentShutter = ResultStore.getCaptureShutterNs(this);
+        long currentShutter = AppPreferences.getCaptureShutterNs(this);
         int shutterIdx = 2;
         for (int i = 0; i < SHUTTER_VALUES_NS.length; i++) {
             if (SHUTTER_VALUES_NS[i] == currentShutter) {
@@ -195,7 +195,7 @@ public class AutoCaptureSettingsActivity extends Activity {
             // 儲存拍照快門速度設定。
             @Override
             public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
-                ResultStore.setCaptureShutterNs(AutoCaptureSettingsActivity.this,
+                AppPreferences.setCaptureShutterNs(AutoCaptureSettingsActivity.this,
                         SHUTTER_VALUES_NS[pos]);
             }
 
@@ -283,8 +283,8 @@ public class AutoCaptureSettingsActivity extends Activity {
                 this, android.R.layout.simple_spinner_item, labels);
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         sizeSpinner.setAdapter(adapter);
-        int wantW = ResultStore.getCaptureWidth(this);
-        int wantH = ResultStore.getCaptureHeight(this);
+        int wantW = AppPreferences.getCaptureWidth(this);
+        int wantH = AppPreferences.getCaptureHeight(this);
         int selected = 0;
         boolean matched = false;
         for (int i = 0; i < sizes.size(); i++) {
@@ -305,7 +305,7 @@ public class AutoCaptureSettingsActivity extends Activity {
                     selected = i;
                 }
             }
-            ResultStore.setCaptureSize(this, sizes.get(selected).getWidth(),
+            AppPreferences.setCaptureSize(this, sizes.get(selected).getWidth(),
                     sizes.get(selected).getHeight());
         }
         sizeSpinner.setSelection(selected);
@@ -314,7 +314,7 @@ public class AutoCaptureSettingsActivity extends Activity {
             @Override
             public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
                 if (pos >= 0 && pos < sizes.size()) {
-                    ResultStore.setCaptureSize(AutoCaptureSettingsActivity.this,
+                    AppPreferences.setCaptureSize(AutoCaptureSettingsActivity.this,
                             sizes.get(pos).getWidth(), sizes.get(pos).getHeight());
                 }
             }

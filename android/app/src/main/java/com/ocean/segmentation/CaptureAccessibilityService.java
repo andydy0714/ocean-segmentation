@@ -88,10 +88,8 @@ public class CaptureAccessibilityService extends AccessibilityService {
     private boolean pollInFlight = false;
     private int clickSeq = 0;
     private final java.util.HashSet<String> consumedPhotoPaths = new java.util.HashSet<>();
-    // 專業模式流程：0=需要點「更多」、1=等待並點「專業」、2=已進入專業模式可拍
-    private volatile int proStage = 0;
-    private long proStageAt = 0;
-    private int proRetry = 0;
+    // 專業模式切換狀態機（點更多→專業→驗證）
+    private final ProModeController proMode = new ProModeController();
     // 供 MAVLink 狀態回報使用
     private volatile boolean cameraForeground = false;
     private int wrongFormatCount = 0;
@@ -228,7 +226,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
     // 把目前狀態交給 Python MAVLink server 回報地面站
     private void publishMavlinkStatus() {
         String err = CaptureConfig.getLastError(this);
-        mavlinkGateway.publishStatus(running, proStage, cameraForeground,
+        mavlinkGateway.publishStatus(running, proMode.getStage(), cameraForeground,
                 CaptureConfig.getCaptureCount(this), !err.isEmpty());
     }
 
@@ -274,9 +272,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
         lastPollAt = 0;
         clickSeq = 0;
         consumedPhotoPaths.clear();
-        proStage = 0;
-        proStageAt = SystemClock.uptimeMillis();
-        proRetry = 0;
+        proMode.reset();
         cameraForeground = false;
         cameraForegroundAt = 0;
         lastLoopTickAt = 0;
@@ -478,7 +474,15 @@ public class CaptureAccessibilityService extends AccessibilityService {
         }
 
         // 先依序點「更多」→「專業」，進入專業模式後才開始固定按快門
-        if (!ensureProMode()) {
+        ProModeController.Result proResult = proMode.ensure(this, now);
+        if (proResult.fatalMessage != null) {
+            fatalStop(proResult.fatalMessage);
+            return;
+        }
+        if (proResult.readyDelayMs > 0) {
+            nextClickAt = now + proResult.readyDelayMs;
+        }
+        if (!proResult.ready) {
             scheduleLoop(400L);
             return;
         }
@@ -637,9 +641,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
                         + "），請確認原廠相機專業模式已設為 50MP");
                 return;
             }
-            proStage = 0;
-            proStageAt = SystemClock.uptimeMillis();
-            proRetry = 0;
+            proMode.reset();
             nextClickAt = SystemClock.uptimeMillis() + 2000L;
             return;
         }
@@ -658,127 +660,11 @@ public class CaptureAccessibilityService extends AccessibilityService {
                 + " 張（" + wh[0] + "x" + wh[1] + "）");
     }
 
-    // 自動切到專業模式：先確認是否已在專業模式，否則點「更多」→「專業」並驗證
-    private boolean ensureProMode() {
-        long now = SystemClock.uptimeMillis();
-        if (proStage == 2) {
-            // 每次拍前確認還在專業模式；若不小心離開（例如切到其他模式）就重新進入
-            if (CameraUiHelper.isProModeActive(this)) return true;
-            SessionLog.log(this, "pro mode lost, re-enter; labels="
-                    + CameraUiHelper.dumpVisibleLabels(this));
-            proStage = 0;
-            proStageAt = now;
-            proRetry = 0;
-            return false;
-        }
-        if (proStage == 0) {
-            if (CameraUiHelper.isProModeActive(this)) {
-                proStage = 2;
-                proStageAt = now;
-                proRetry = 0;
-                nextClickAt = now + 800L;
-                SessionLog.log(this, "pro mode already active -> ready");
-                return false;
-            }
-            AccessibilityNodeInfo more = CameraUiHelper.findMoreButton(this);
-            if (more != null) {
-                String desc = CameraUiHelper.describeNode(more);
-                if (CameraUiHelper.clickLabeledNode(this, more)) {
-                    proStage = 1;
-                    proStageAt = now;
-                    SessionLog.log(this, "pro mode: clicked 更多 " + desc);
-                    return false;
-                }
-            }
-            // 也許已經在模式列表裡
-            AccessibilityNodeInfo pro = CameraUiHelper.findProModeNode(this);
-            if (pro != null) {
-                String desc = CameraUiHelper.describeNode(pro);
-                if (CameraUiHelper.clickLabeledNode(this, pro)) {
-                    proStage = 3;
-                    proStageAt = now;
-                    SessionLog.log(this, "pro mode: clicked 專業 directly " + desc);
-                    return false;
-                }
-            }
-            if (now - proStageAt > 3000L) {
-                proStageAt = now;
-                proRetry++;
-                SessionLog.log(this, "pro mode: waiting 更多/專業 retry=" + proRetry
-                        + " labels=" + CameraUiHelper.dumpVisibleLabels(this));
-                if (proRetry > 8) {
-                    fatalStop("找不到「更多」或「專業」按鈕，請確認原廠相機介面");
-                }
-            }
-            return false;
-        }
-        if (proStage == 1) {
-            // 點更多後等選單動畫展開（800ms），再點「專業」
-            if (now - proStageAt < 800L) return false;
-            if (CameraUiHelper.isProModeActive(this)) {
-                proStage = 2;
-                proStageAt = now;
-                proRetry = 0;
-                nextClickAt = now + 1000L;
-                SessionLog.log(this, "pro mode: active after 更多 -> ready");
-                return false;
-            }
-            AccessibilityNodeInfo pro = CameraUiHelper.findProModeNode(this);
-            if (pro != null) {
-                String desc = CameraUiHelper.describeNode(pro);
-                if (CameraUiHelper.clickLabeledNode(this, pro)) {
-                    proStage = 3;
-                    proStageAt = now;
-                    SessionLog.log(this, "pro mode: clicked 專業 " + desc);
-                    return false;
-                }
-            }
-            if (now - proStageAt > 3000L) {
-                proRetry++;
-                SessionLog.log(this, "pro mode: 專業 not found, retry 更多=" + proRetry
-                        + " labels=" + CameraUiHelper.dumpVisibleLabels(this));
-                if (proRetry > 8) {
-                    fatalStop("找不到「更多」或「專業」按鈕，請確認原廠相機介面");
-                }
-                proStage = 0;
-                proStageAt = now;
-            }
-            return false;
-        }
-        // proStage == 3：點完「專業」後驗證確實進入專業模式（有 ISO/快門/白平衡等手動控制項）
-        if (proStage == 3) {
-            // 點「專業」後等相機切換模式與控制項載入（1200ms）再驗證
-            if (now - proStageAt < 1200L) return false;
-            if (CameraUiHelper.isProModeActive(this)) {
-                proStage = 2;
-                proStageAt = now;
-                proRetry = 0;
-                nextClickAt = now + 1200L;
-                SessionLog.log(this, "pro mode: verified -> ready");
-                return false;
-            }
-            if (now - proStageAt > 3000L) {
-                proRetry++;
-                SessionLog.log(this, "pro mode: verify failed retry=" + proRetry
-                        + " labels=" + CameraUiHelper.dumpVisibleLabels(this));
-                if (proRetry > 8) {
-                    fatalStop("無法確認已進入專業模式，請確認原廠相機介面");
-                }
-                proStage = 0;
-                proStageAt = now;
-            }
-            return false;
-        }
-        return false;
-    }
-
     // 關掉相機背景程序再重開（只用 killBackgroundProcesses，不用 force-stop 重置相機設定）
     private void restartCameraFresh(boolean cameraWasForeground) {
         cameraForeground = false;
         cameraForegroundAt = 0;
-        proStage = 0;
-        proStageAt = SystemClock.uptimeMillis();
-        proRetry = 0;
+        proMode.reset();
         if (cameraWasForeground) {
             try {
                 performGlobalAction(GLOBAL_ACTION_BACK);
@@ -822,9 +708,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
             // 重新開啟相機後需要重新點「更多」→「專業」
             cameraForeground = false;
             cameraForegroundAt = 0;
-            proStage = 0;
-            proStageAt = SystemClock.uptimeMillis();
-            proRetry = 0;
+            proMode.reset();
             Intent launch = getPackageManager().getLaunchIntentForPackage(CaptureConfig.CAMERA_PKG);
             if (launch == null) {
                 launch = new Intent();
