@@ -150,9 +150,9 @@ android/
 2. `onActivityResult()` 讀取 EXIF 與縮圖 / 解碼小圖。
 3. 若「自動辨識」關閉：直接儲存縮圖預覽到 `prev_image`，不推論。
 4. 若開啟：
-   - 先以 EXIF 縮圖或 224 小圖跑 `nativeGate()` 純海分類。
+   - 先以 EXIF 縮圖或 224 小圖跑 `OceanDetector.gate()` 純海分類（`ImageExifUtils` 處理 EXIF/解碼）。
    - 機率低於 `0.01` 視為純海，只顯示耗時與 0 個物件（仍保留預覽）。
-   - 否則解 1280 圖跑 `nativeDetect()`，畫旋轉框、顯示 JSON 物件數與各階段耗時。
+   - 否則解 1280 圖跑 `OceanDetector.detect()`，由 `OverlayRenderer` 畫旋轉框、顯示 JSON 物件數與各階段耗時。
 5. 結果存入 `prev_image`（主頁滑動歷史）；若開啟「自動辨識儲存」且偵測到物件，另存 `seg_image` 與 JSON。
 6. 每張圖的耗時存在對應 `.timing` 檔，左右滑動預覽時上方狀態列同步顯示。
 
@@ -164,7 +164,7 @@ android/
 ### 5.2 Camera2 自動拍照（「自動拍照」按鈕）
 - 使用 `AutoCaptureManager`，背景 Camera2 無預覽自動拍照。
 - 啟動時等待 AE/AF 收斂，支援固定焦距無限遠與 OIS；高快門時依 AE 曝光換算 ISO。
-- 拍照設定（`AutoCaptureSettingsActivity`）：
+- 拍照設定存於 `AppPreferences`，由 `AutoCaptureSettingsActivity` 讀寫：
   - 自動拍照儲存開關
   - 拍照間隔（1/2/3/5/10/30/60 秒）
   - 拍照畫素：只保留實際接近 12MP / 50MP / 200MP 的 JPEG 尺寸（±25%）
@@ -202,15 +202,15 @@ android/
      - 本 App 在前景：暫停等待，不搶相機。
      - 其他 App 在前景超過 5 秒且距上次啟動相機 >=5 秒：殺掉相機背景程序並重開。
    - 相機剛進前景先等 **700ms** UI 穩定。
-   - 專業模式流程 `ensureProMode()`：
+   - 專業模式流程由 `ProModeController.ensure()` 處理：
      - Stage 0：找「更多」按鈕並點擊；若已在模式列表直接找「專業」。
      - Stage 1：等 **800ms** 後找「專業」並點擊。
      - Stage 3：等 **1200ms** 後驗證專業模式（ISO/EV/快門速度/白平衡/手動對焦/測光等控制項）。
      - Stage 2：已就緒，等 **1200ms** 後才開始按快門。
-     - 每階段失敗會重試，最多 8 次後 `fatalStop`。
+     - 每階段失敗會重試，最多 8 次後回傳 fatalMessage 讓 Service `fatalStop`。
    - 超過 90 秒沒有成功照片且距上次重啟 >=10 秒：重啟相機（`restartCameraFresh`）。
    - 到拍照時間：
-     - 先呼叫 Python `storagePrepare()` 做容量管理；失敗則 `fatalStop`。
+     - 先透過 `PhotoStorageGateway.prepareForCapture()` 呼叫 Python 容量管理；失敗則 `fatalStop`。
      - 找快門節點（優先常見 view id，再遞迴找拍照/快門標籤），用 `clickShutterNode()` 點擊。
      - 以點擊時間建立 `PendingCapture`，候選檔名為點擊時間 **±3 秒**的 `.jpg` / `.jpeg` / `.dng`。
 4. 檔案追蹤 `pollPendingCaptures()`：
@@ -218,9 +218,9 @@ android/
    - 點擊後 30 秒（`PENDING_PHOTO_TIMEOUT_MS`）仍未出現候選檔就視為相機忽略該次快門。
    - worker 檢查完切回主執行緒呼叫 `onPhotoSaved()`。
 5. `onPhotoSaved()`：
-   - `storageReadSize()` 讀寬高（DNG 解析 TIFF 標頭，JPEG 用 BitmapFactory）。
+   - `PhotoStorageGateway.readSize()` 讀寬高（Python 解析 DNG TIFF 標頭、JPEG 用 BitmapFactory）。
    - 非 50MP（40M～60M 像素）：刪除此檔、`wrongFormatCount++`；連續 3 次錯誤才 `fatalStop`，否則重新進專業模式。
-   - 50MP：呼叫 `storageNormalizeExif()`（DNG 跳過不改 EXIF）、`storageRegister()`、`capture_count++`、更新通知與 log `capture OK #N`。
+   - 50MP：透過 `PhotoStorageGateway` 正規化 EXIF（DNG 跳過不改 EXIF）、登記容量清單、`capture_count++`、更新通知與 log `capture OK #N`。
 6. 停止拍照：
    - 設定 `running=false`、`stopped_by_user=true`、`last_error`、取消通知、移除主執行緒 callback。
    - 先按 Back 離開相機（若相機在前景），等待約 600ms 後 `killBackgroundProcesses("com.sec.android.app.camera")`，不使用 force-stop，避免重置專業模式參數。
@@ -318,6 +318,11 @@ android/
 - 主預覽：ViewPager2，左右滑動切換 `prev_image` 歷史，可直接縮放/拖曳/雙擊。
 - 底部按鈕：選擇圖片、自動拍照、相機拍照。
 - 狀態列：顯示目前圖片耗時/物件數或操作提示。
+
+### 設定儲存分層
+- **Python `settings.py`**：原廠相機拍照設定與飛控設定（`auto_capture_50mp_prefs`：interval、延遲、running、stopped_by_user、capture_count、last_error、captured_files、fc_tcp_host/port、fc_serial_baud 等）；Java 透過 `SettingsGateway` 存取。
+- **Java `AppPreferences.java`**：自動辨識與 Camera2 自動拍照設定（`ocean_seg_prefs`：auto_recognize、auto_save、auto_capture_save、capture_interval_sec、capture_width/height、capture_shutter_ns）。
+- **`ResultStore.java`**：只負責 `seg_image`、`prev_image`、`auto_capture_image` 檔案 I/O 與容量裁切。
 
 ### 設定 → 自動辨識設定
 - 自動辨識：開啟/關閉（關閉時選圖只存預覽原圖，不跑模型）。

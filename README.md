@@ -205,7 +205,8 @@ Docker SITL 一鍵測試（手機與電腦同 Wi-Fi）：
 - 架構：`arm64-v8a`（實機）＋ `x86_64`（模擬器）
 - 方案 A 分層：
   - **Java 外殼**：Activity/View、權限、無障礙服務 API、WakeLock、USB Host、通知、JNI。
-  - **Python 核心（Chaquopy 17.2.0 / Python 3.12）**：MAVLink server/parser、飛控狀態機、容量管理、設定讀寫。
+  - **Python 核心（Chaquopy 17.2.0 / Python 3.12）**：拆成 `mavlink_codec`、`command_handler`、`mavlink_stream`、`mavlink_server`、`flight_controller`、`storage`、`settings`、`log` 等模組；`mavlink_bridge.py` 只留相容入口 facade。
+- **Android 分層**：Java 透過 `SettingsGateway`、`MavlinkGateway`、`PhotoStorageGateway` 呼叫 Python；`MainActivity` 推論/EXIF/畫框拆成 `OceanDetector`、`ImageExifUtils`、`OverlayRenderer`；`CaptureAccessibilityService` 外殼拆出 `ScreenWakeController`、`OverlayController`、`CaptureNotificationController`、`FcTransportCoordinator`、`ProModeController`；Java-only 設定放在 `AppPreferences`。
   - **C++ NCNN JNI**：透過 `OceanDetector` 包裝 `nativeInit`、`nativeGate`（純海分類器）、`nativeDetect`（OBB 推論、旋轉框 NMS、JSON 輸出）。
 - 模型推論流程：
   1. 將圖片縮成 224 做 MobileNetV3-Small 篩選。
@@ -269,6 +270,6 @@ Docker SITL 一鍵測試（手機與電腦同 Wi-Fi）：
 - [`pipeline/README.md`](pipeline/README.md)：圖片處理、標註、訓練、推論與模型匯出詳細說明
 - [`ground_station/README.md`](ground_station/README.md)：地面站、模擬飛控、Docker SITL 測試與接線說明
 - [`UserManual.md`](UserManual.md)：從抽幀到 Android 部署與飛控操作的完整手冊
-- `android/app/src/main/python/ocean_app/`：Python 核心模組（MAVLink、飛控狀態機、容量管理、設定）
+- `android/app/src/main/python/ocean_app/`：Python 核心模組（MAVLink codec/stream/server、命令處理、飛控狀態機、容量管理、設定、日誌）
 - `android/app/src/main/java/com/ocean/segmentation/`：Android Java 外殼
 - `android/app/src/main/cpp/yolo_obb_jni.cpp`：NCNN JNI 推論與旋轉框 NMS

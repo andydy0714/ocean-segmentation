@@ -228,7 +228,8 @@ python pipeline\src\export_ocean_classifier.py --copy-to-android
 - 套件：`com.ocean.segmentation`，App 名稱 OceanSeg。
 - 方案 A：
   - Java 外殼：Activity/View、權限、無障礙服務 Android API、WakeLock、USB Host、通知、JNI。
-  - Python 核心（Chaquopy 17.2.0 / Python 3.12）：MAVLink、飛控判定、容量管理、設定。
+  - Python 核心（Chaquopy 17.2.0 / Python 3.12）：`mavlink_codec`、`command_handler`、`mavlink_stream`、`mavlink_server`、`flight_controller`、`storage`、`settings`、`log`；Java 透過 `SettingsGateway`、`MavlinkGateway`、`PhotoStorageGateway` 呼叫。
+  - Android 元件：推論/EXIF/畫框拆成 `OceanDetector`、`ImageExifUtils`、`OverlayRenderer`；Service 外殼拆出 `ScreenWakeController`、`OverlayController`、`CaptureNotificationController`、`FcTransportCoordinator`、`ProModeController`；Java-only 設定在 `AppPreferences`。
   - C++ NCNN JNI：由 `OceanDetector` 包裝 `nativeInit`、`nativeGate`、`nativeDetect`。
 - NCNN 模型：
   - `assets\ocean_gate_224\`：MobileNetV3-Small 純海分類器（FP16，約 3MB，CPU）。
@@ -317,6 +318,7 @@ adb install -r android\app\build\outputs\apk\debug\app-debug.apk
 - 從最近工作划掉 App：只停止拍照，不關閉服務與 MAVLink，之後仍可待命接收飛控/地面站命令。
 
 ### 設定頁
+> 儲存位置：自動辨識與 Camera2 自動拍照設定存在 Java `AppPreferences`（`ocean_seg_prefs`）；原廠相機拍照/飛控設定由 Python `settings.py` 管理（`auto_capture_50mp_prefs`）；`ResultStore` 只負責圖片/JSON/timing 檔案。
 - **自動辨識設定**：自動辨識開關、自動辨識儲存開關。
 - **自動拍照設定**：Camera2 自動拍照的儲存/間隔/畫素/快門。
 - **相機拍照設定**：
