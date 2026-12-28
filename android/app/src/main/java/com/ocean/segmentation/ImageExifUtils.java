@@ -13,6 +13,7 @@ import android.system.OsConstants;
 
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.FileDescriptor;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -439,5 +440,23 @@ public final class ImageExifUtils {
         opts.inSampleSize = sample;
         opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
         return BitmapFactory.decodeByteArray(data, 0, data.length, opts);
+    }
+
+    // 由檔案路徑解出指定長邊大小的 Bitmap（原廠相機 JPEG 等可直接解碼格式使用）
+    // 邏輯與 decodeJpegBytes 相同：先讀 bounds 再用整數 inSampleSize 解碼，
+    // 50MP(8160×6120) 指定長邊 1920 時 inSampleSize=4，得到 2040×1530。
+    public static Bitmap decodeSampledFile(File file, int targetLongSide) {
+        if (file == null || !file.isFile()) return null;
+        String path = file.getAbsolutePath();
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(path, bounds);
+        int longSide = Math.max(bounds.outWidth, bounds.outHeight);
+        if (longSide <= 0) return null;
+        int sample = Math.max(1, longSide / targetLongSide);
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inSampleSize = sample;
+        opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+        return BitmapFactory.decodeFile(path, opts);
     }
 }

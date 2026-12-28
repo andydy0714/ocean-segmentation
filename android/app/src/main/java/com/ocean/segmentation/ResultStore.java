@@ -21,17 +21,18 @@ import java.util.Locale;
  * 辨識結果儲存位置（App 專屬外部資料夾，不會出現在系統相簿）。
  * - seg_image：自動儲存開關開啟時保存的結果
  * - prev_image：主頁面左右滑動查看的歷史結果（最多 50 張）
+ * - 畫框完成後不再保存 JSON，只保留結果圖片與 timing 文字檔
  */
 public class ResultStore {
 
-    // 設定讀寫已移至 AppPreferences，本類別只負責圖片/JSON/timing 檔案儲存與裁切。
+    // 設定讀寫已移至 AppPreferences，本類別只負責圖片/timing 檔案儲存與裁切。
 
     public static final String DIR_NAME = "seg_image";
     public static final String PREV_DIR_NAME = "prev_image";
     public static final String AUTO_CAPTURE_DIR_NAME = "auto_capture_image";
     private static final String OLD_DIR_NAME = "seg_picture";
     private static final int MAX_PREV_IMAGES = 50;
-    // seg_image 總容量上限：超過 50GB 就從最舊的開始刪（圖片與 JSON 一起刪）
+    // seg_image 總容量上限：超過 50GB 就從最舊的開始刪（圖片與舊版 JSON 一起刪）
     private static final long MAX_SEG_BYTES = 50L * 1024 * 1024 * 1024;
     // auto_capture_image 總容量上限：超過 150GB 就從最舊的原圖開始刪
     private static final long MAX_AUTO_CAPTURE_BYTES = 150L * 1024 * 1024 * 1024;
@@ -114,12 +115,42 @@ public class ResultStore {
         return result;
     }
 
-    // 同名 JSON 的路徑
+    // 同名 JSON 的路徑（僅用於清理舊版殘留檔案，新流程不再寫入 JSON）
     public static File jsonFor(File image) {
+        if (image == null) return null;
         String name = image.getName();
         int dot = name.lastIndexOf('.');
         String stem = dot >= 0 ? name.substring(0, dot) : name;
         return new File(image.getParentFile(), stem + ".json");
+    }
+
+    // 刪除指定圖片同名的 JSON（畫完框後自動清除，避免佔用手機空間）
+    public static void deleteJsonSidecar(File image) {
+        if (image == null) return;
+        File json = jsonFor(image);
+        if (json != null && json.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            json.delete();
+        }
+    }
+
+    // 清理 seg_image 與 prev_image 內舊版遺留的所有 JSON 檔
+    public static void cleanupLegacyJson(Context context) {
+        if (context == null) return;
+        cleanupLegacyJsonIn(getDir(context));
+        cleanupLegacyJsonIn(getPrevDir(context));
+    }
+
+    // 刪除單一資料夾內所有 .json 檔。
+    private static void cleanupLegacyJsonIn(File dir) {
+        File[] files = dir.listFiles();
+        if (files == null) return;
+        for (File f : files) {
+            if (f.isFile() && f.getName().toLowerCase(Locale.US).endsWith(".json")) {
+                //noinspection ResultOfMethodCallIgnored
+                f.delete();
+            }
+        }
     }
 
     // 同名耗時訊息檔（僅 prev_image 使用，記錄每張預覽圖對應的耗時文字）
@@ -171,12 +202,13 @@ public class ResultStore {
         }
     }
 
-    // 同時刪除圖片、同名 JSON 與耗時訊息檔
+    // 同時刪除圖片、舊版同名 JSON 與耗時訊息檔
     public static void deletePair(File image) {
+        if (image == null) return;
         //noinspection ResultOfMethodCallIgnored
         image.delete();
         File json = jsonFor(image);
-        if (json.exists()) {
+        if (json != null && json.exists()) {
             //noinspection ResultOfMethodCallIgnored
             json.delete();
         }
@@ -187,8 +219,8 @@ public class ResultStore {
         }
     }
 
-    // 儲存一組結果圖（JPEG）與同名 JSON
-    private static File saveToDir(File dir, String prefix, Bitmap overlay, String json)
+    // 儲存結果圖（JPEG）；畫完框後不寫入 JSON，並確保沒有同名殘留 JSON
+    private static File saveToDir(File dir, String prefix, Bitmap overlay)
             throws IOException {
         String time = new SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(new Date());
         String stem = prefix + "_" + time;
@@ -198,22 +230,18 @@ public class ResultStore {
             image = new File(dir, stem + "_" + n + ".jpg");
             n++;
         }
-        String finalName = image.getName();
-        String finalStem = finalName.substring(0, finalName.length() - 4);
         try (FileOutputStream out = new FileOutputStream(image)) {
             overlay.compress(Bitmap.CompressFormat.JPEG, 95, out);
         }
-        File jsonFile = new File(dir, finalStem + ".json");
-        try (FileOutputStream jo = new FileOutputStream(jsonFile)) {
-            jo.write(json.getBytes(StandardCharsets.UTF_8));
-        }
+        // 畫框後 JSON 自動清除，不留在手機端
+        deleteJsonSidecar(image);
         return image;
     }
 
     // 儲存到 seg_image（自動儲存），並檢查資料夾容量是否超過 50GB
-    public static File saveResult(Context context, Bitmap overlay, String json) throws IOException {
+    public static File saveResult(Context context, Bitmap overlay) throws IOException {
         File dir = getDir(context);
-        File saved = saveToDir(dir, "seg", overlay, json);
+        File saved = saveToDir(dir, "seg", overlay);
         pruneDirBySize(dir, MAX_SEG_BYTES);
         return saved;
     }
@@ -255,11 +283,11 @@ public class ResultStore {
         return image;
     }
 
-    // 儲存到 prev_image（主頁歷史），超過 50 張就刪掉最舊的圖片與 JSON
-    public static File savePrevResult(Context context, Bitmap overlay, String json)
+    // 儲存到 prev_image（主頁歷史），超過 50 張就刪掉最舊的圖片與舊版 JSON
+    public static File savePrevResult(Context context, Bitmap overlay)
             throws IOException {
         File dir = getPrevDir(context);
-        File saved = saveToDir(dir, "prev", overlay, json);
+        File saved = saveToDir(dir, "prev", overlay);
         prunePrevCount(dir);
         return saved;
     }

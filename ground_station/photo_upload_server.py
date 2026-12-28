@@ -14,7 +14,8 @@ from urllib.parse import parse_qs, urlparse
 HOST = "0.0.0.0"
 PORT = 8000
 UPLOAD_DIR = Path(__file__).resolve().parent / "uploads"
-MAX_BYTES = 128 * 1024 * 1024
+# 放大單檔上限以容納 50MP DNG/RAW（約 130–200MB），一般辨識結果 JPEG 約數 MB
+MAX_BYTES = 512 * 1024 * 1024
 
 
 class UploadHandler(BaseHTTPRequestHandler):

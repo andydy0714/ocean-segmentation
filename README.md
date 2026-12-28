@@ -206,12 +206,12 @@ Docker SITL 一鍵測試（手機與電腦同 Wi-Fi）：
 - 方案 A 分層：
   - **Java 外殼**：Activity/View、權限、無障礙服務 API、WakeLock、USB Host、通知、JNI。
   - **Python 核心（Chaquopy 17.2.0 / Python 3.12）**：拆成 `mavlink_codec`、`command_handler`、`mavlink_stream`、`mavlink_server`、`flight_controller`、`storage`、`settings`、`log` 等模組；`mavlink_bridge.py` 只留相容入口 facade。
-- **Android 分層**：Java 透過 `SettingsGateway`、`MavlinkGateway`、`PhotoStorageGateway` 呼叫 Python；`MainActivity` 推論/EXIF/畫框拆成 `OceanDetector`、`ImageExifUtils`、`OverlayRenderer`；`CaptureAccessibilityService` 外殼拆出 `ScreenWakeController`、`OverlayController`、`CaptureNotificationController`、`FcTransportCoordinator`、`ProModeController`；Java-only 設定放在 `AppPreferences`。
+- **Android 分層**：Java 透過 `SettingsGateway`、`MavlinkGateway`、`PhotoStorageGateway` 呼叫 Python；`MainActivity` 推論/EXIF/畫框拆成 `OceanDetector`、`ImageExifUtils`、`OverlayRenderer`；三個辨識入口（選擇圖片／自動拍照／相機拍照）共用 `RecognitionPipeline` 儲存與自動上傳，原廠相機背景辨識由 `StockPhotoRecognizer`＋`DngPreviewExtractor` 處理，HTTP 上傳由 `PhotoUploadManager` 負責；`CaptureAccessibilityService` 外殼拆出 `ScreenWakeController`、`OverlayController`、`CaptureNotificationController`、`FcTransportCoordinator`、`ProModeController`；Java-only 設定放在 `AppPreferences`。
   - **C++ NCNN JNI**：透過 `OceanDetector` 包裝 `nativeInit`、`nativeGate`（純海分類器）、`nativeDetect`（OBB 推論、旋轉框 NMS、JSON 輸出）。
 - 模型推論流程：
   1. 將圖片縮成 224 做 MobileNetV3-Small 篩選。
   2. 機率 < 0.01 視為純海，不跑完整模型。
-  3. 機率 ≥ 0.01 才解碼 1280 圖跑 YOLO-OBB，畫旋轉框。
+  3. 機率 ≥ 0.01 才以長邊 1920 解碼（50MP → 2040×1530）跑 YOLO-OBB，畫旋轉框；模型輸入仍固定 1280×1280，模型本身不變；畫框後 JSON 不保存，可選自動上傳到地面站 `http://10.223.0.10:8000`。
 - 啟動不再做 GPU 暖機，第一次實際推論時才建立 Vulkan pipeline。
 - 推論設定：OBB 模型使用 Vulkan（裝置支援時），分類器留在 CPU；FP16 依 CPU 支援啟用。
 
@@ -228,7 +228,8 @@ Docker SITL 一鍵測試（手機與電腦同 Wi-Fi）：
 6. 驗證 50MP 尺寸（8160×6120 等，40M～60M 像素），非 50MP 會刪除並嘗試重新進入專業模式，連續 3 次失敗才停止並顯示錯誤。
 7. 拍照前容量管理：
    - 本服務追蹤的照片總量 > **190GiB** 或剩餘空間 < **5GiB** 時，從舊照片中排除最新 3 張與 30 秒內檔案後隨機刪除，最多嘗試 30 次。
-8. 若專業模式開啟 RAW，Samsung 會輸出約 130～200MB 的 DNG；App 支援 DNG 解析寬高並判定 50MP，但不會改寫 DNG 的 EXIF。
+8. 若專業模式開啟 RAW，Samsung 會輸出約 130～200MB 的 DNG；App 支援 DNG 解析寬高並判定 50MP，但不會改寫 DNG 的 EXIF。開啟自動辨識時會擷取 DNG 內嵌 JPEG 預覽接續辨識（找不到預覽則記錄 log 跳過），辨識結果與選圖／自動拍照共用同一儲存與自動上傳流程。
+9. 自動上傳（可選）：設定開啟後，三個辨識入口的新結果圖以 HTTP POST 送到 PC 的 `ground_station/photo_upload_server.py`（port 8000，存 `uploads/`，單檔上限 512MB）；手機經 Doodle Labs radio 時使用 USB Ethernet `10.223.0.150/16`，PC 為 `10.223.0.10/16`。
 
 ### 飛控狀態機
 - 解鎖電機 `armed=true` 即開始計時（不要求高度）。

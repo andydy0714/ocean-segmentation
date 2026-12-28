@@ -3,7 +3,7 @@ package com.ocean.segmentation;
 import android.content.Context;
 
 /**
- * App 端 Java-only 設定：自動辨識、Camera2 自動拍照的儲存/間隔/尺寸/快門。
+ * App 端 Java-only 設定：自動辨識、自動上傳、Camera2 自動拍照的儲存/間隔/尺寸/快門。
  * 與 ResultStore（檔案儲存）分離，避免設定與檔案 I/O 混在同一個類別。
  */
 public final class AppPreferences {
@@ -11,6 +11,7 @@ public final class AppPreferences {
     private static final String PREFS = "ocean_seg_prefs";
     private static final String KEY_AUTO_RECOGNIZE = "auto_recognize";
     private static final String KEY_AUTO_SAVE = "auto_save";
+    private static final String KEY_AUTO_UPLOAD = "auto_upload";
     private static final String KEY_AUTO_CAPTURE_SAVE = "auto_capture_save";
     public static final String KEY_CAPTURE_INTERVAL = "capture_interval_sec";
     public static final String KEY_CAPTURE_WIDTH = "capture_width";
@@ -46,6 +47,18 @@ public final class AppPreferences {
     public static void setAutoSave(Context context, boolean enabled) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit().putBoolean(KEY_AUTO_SAVE, enabled).apply();
+    }
+
+    // 自動上傳開關（預設關閉）：開啟後三個辨識入口的新結果圖會嘗試上傳到地面站。
+    public static boolean isAutoUpload(Context context) {
+        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getBoolean(KEY_AUTO_UPLOAD, false);
+    }
+
+    // 儲存是否啟用自動上傳。
+    public static void setAutoUpload(Context context, boolean enabled) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putBoolean(KEY_AUTO_UPLOAD, enabled).apply();
     }
 
     // 自動拍照原圖儲存開關（預設開啟）。

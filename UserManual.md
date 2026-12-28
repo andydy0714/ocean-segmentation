@@ -258,7 +258,8 @@ adb install -r android\app\build\outputs\apk\debug\app-debug.apk
 ### 推論流程（App 內）
 1. 解碼小圖（長邊約 224）→ 分類器算出「有物件」機率。
 2. 機率 < 0.01 → 視為純海，直接顯示 0 個物件，不跑 OBB。
-3. 機率 ≥ 0.01 → 解 1280 圖跑 YOLO-OBB、畫旋轉框。
+3. 機率 ≥ 0.01 → 以長邊 1920 解碼（50MP 8160×6120 → `inSampleSize=4` → **2040×1530**）跑 YOLO-OBB、畫旋轉框。模型輸入仍固定 letterbox 到 1280×1280，模型本身不變。
+4. 畫框完成後 JSON 不保存並清除舊檔，只保留結果 JPEG 與 `.timing`。若開啟「啟用自動上傳」，新結果圖會自動嘗試上傳到地面站。
 
 ### 第一次使用要手動開啟的權限
 1. **無障礙服務**：設定 → 協助工具 → 已安裝的應用程式 → OceanSeg → 開啟。
@@ -277,7 +278,7 @@ adb install -r android\app\build\outputs\apk\debug\app-debug.apk
 
 ### 「選擇圖片」
 - 開啟 Samsung 相簿或系統文件選擇器。
-- 「自動辨識」開啟：跑 EXIF 縮圖/224 篩選 → 1280 完整推論 → 畫旋轉框 → 存 `prev_image` 歷史；有物件且「自動辨識儲存」開啟時另存 `seg_image` 與 JSON。
+- 「自動辨識」開啟：跑 EXIF 縮圖/224 篩選 → 長邊 1920 完整推論（50MP 畫框約 2040×1530）→ 畫旋轉框 → 存 `prev_image` 歷史；有物件且「自動辨識儲存」開啟時另存 `seg_image`。JSON 畫框後自動清除不佔空間；若開啟「啟用自動上傳」會嘗試把新結果圖傳到地面站。
 - 「自動辨識」關閉：不推論，直接存縮圖到 `prev_image` 預覽。
 
 ### 「自動拍照」（Camera2 背景拍照）
@@ -287,7 +288,8 @@ adb install -r android\app\build\outputs\apk\debug\app-debug.apk
   - 拍照間隔：1/2/3/5/10/30/60 秒
   - 拍照畫素：12MP / 50MP / 200MP（只列出實際支援的 JPEG 尺寸）
   - 拍照快門：自動 / 1/1000 / 1/2000 / 1/4000 / 1/8000 秒
-- 輸出原圖存 App 專屬 `auto_capture_image`（超過 100GB 自動刪最舊）。
+- 輸出原圖存 App 專屬 `auto_capture_image`（超過 150GB 自動刪最舊）。
+- 拍到的 JPEG 與「選擇圖片」共用同一辨識／儲存流程：開啟自動辨識才推論，長邊 1920 解碼（50MP → 約 2040×1530）畫框，JSON 不保存；開啟「啟用自動上傳」時新結果圖會嘗試上傳到地面站。
 
 ### 「相機拍照」（Samsung 原廠相機 50MP 自動化）
 > S24 Ultra 標準 Camera2 API 通常只能拿約 12.5MP；真 50MP 需靠 Samsung 原廠相機專業模式。
@@ -303,6 +305,8 @@ adb install -r android\app\build\outputs\apk\debug\app-debug.apk
    - JPEG：EXIF 方向正規化為橫向。
    - DNG（專業模式 RAW）：支援解析 TIFF 寬高、判定 50MP，不改寫 EXIF。
    - 登記到容量管理清單與累計拍照張數。
+   - 若「自動辨識」開啟：背景執行緒接續跑分類器＋完整推論＋畫框，儲存邏輯與「選擇圖片／自動拍照」相同（存 `prev_image`，有物件且開啟自動儲存再存 `seg_image`，不存 JSON）。DNG 會先擷取檔案內嵌 JPEG 預覽再辨識；若無可用預覽則只在 log 記錄並跳過辨識，原 DNG 不受影響。
+   - 若「啟用自動上傳」也開啟：本次新辨識結果圖會嘗試 POST 到地面站電腦 port 8000（見下方自動上傳說明）。
 
 #### 容量管理
 - 本服務追蹤的照片總量 > **190GiB** 或手機剩餘空間 < **5GiB** 時，每次快門前：
@@ -310,7 +314,17 @@ adb install -r android\app\build\outputs\apk\debug\app-debug.apk
   - 從較舊照片中隨機刪除一張
   - 最多嘗試 30 次
 - 只管理本服務追蹤的照片；手動拍或未被配對到的照片不計入。
-- App 內其他容量：`seg_image` 超過 50GB 刪最舊；`auto_capture_image` 超過 100GB 刪最舊；`prev_image` 最多 50 張。
+- App 內其他容量：`seg_image` 超過 50GB 刪最舊；`auto_capture_image` 超過 150GB 刪最舊；`prev_image` 最多 50 張。
+
+### 「啟用自動上傳」（地面站電腦接收）
+- 位置：設定 → 自動辨識設定 →「啟用自動上傳」開關（預設關閉）。
+- 開啟後，「選擇圖片」、「自動拍照」、「相機拍照」三個入口只要產生新的辨識結果圖，就會在背景嘗試上傳到固定位址 `http://10.223.0.10:8000/upload?name=<檔名>`；只傳辨識結果圖片，不上傳 JSON、`.timing` 或原始 DNG。上傳佇列本身不限制格式（jpg/png/dng 等皆可，伺服器單檔上限 512MB）。
+- 電腦端需手動啟動接收伺服器（存到 `ground_station/uploads/`）：
+  ```powershell
+  python ground_station\photo_upload_server.py
+  ```
+  健康檢查：`http://10.223.0.10:8000/health` 回傳 `OK`。
+- 手機與電腦經 Doodle Labs radio 連線時：手機 USB Ethernet 靜態 IP `10.223.0.150/16`、gateway `10.223.0.1`，PC Ethernet `10.223.0.10/16`；手機需關閉 Wi-Fi/行動數據，Android 17 允許「區域網路」權限。App 上傳失敗會重試 3 次並記錄於 `capture_log.txt`（`upload OK` / `upload failed` / `upload GIVE UP`）。
 
 #### 停止
 - 主頁按「停止相機拍照」，或由飛控/MAVLink/通知停止。
@@ -318,8 +332,8 @@ adb install -r android\app\build\outputs\apk\debug\app-debug.apk
 - 從最近工作划掉 App：只停止拍照，不關閉服務與 MAVLink，之後仍可待命接收飛控/地面站命令。
 
 ### 設定頁
-> 儲存位置：自動辨識與 Camera2 自動拍照設定存在 Java `AppPreferences`（`ocean_seg_prefs`）；原廠相機拍照/飛控設定由 Python `settings.py` 管理（`auto_capture_50mp_prefs`）；`ResultStore` 只負責圖片/JSON/timing 檔案。
-- **自動辨識設定**：自動辨識開關、自動辨識儲存開關。
+> 儲存位置：自動辨識、自動上傳與 Camera2 自動拍照設定存在 Java `AppPreferences`（`ocean_seg_prefs`）；原廠相機拍照/飛控設定由 Python `settings.py` 管理（`auto_capture_50mp_prefs`）；`ResultStore` 只負責圖片/`.timing` 檔案，畫框後不保存 JSON。
+- **自動辨識設定**：自動辨識開關、自動辨識儲存開關、啟用自動上傳開關。
 - **自動拍照設定**：Camera2 自動拍照的儲存/間隔/畫素/快門。
 - **相機拍照設定**：
   - 拍照間隔：1/2/3/5/10/30/60 秒

@@ -71,8 +71,12 @@ android/
 │     ├─ java/com/ocean/segmentation/
 │     │  ├─ MainActivity.java              主畫面、選圖辨識流程、預覽、按鈕
 │     │  ├─ OceanDetector.java             JNI NCNN 推論包裝（nativeInit/Gate/Detect）
-│     │  ├─ ImageExifUtils.java            EXIF 解析、Orientation、Uri/JPEG 解碼
+│     │  ├─ ImageExifUtils.java            EXIF 解析、Orientation、Uri/JPEG/檔案解碼
 │     │  ├─ OverlayRenderer.java           旋轉框/類別標籤繪製與物件數解析
+│     │  ├─ RecognitionPipeline.java        三個辨識入口共用的儲存/清 JSON/自動上傳流程
+│     │  ├─ StockPhotoRecognizer.java      原廠相機新照片的背景辨識流程
+│     │  ├─ DngPreviewExtractor.java       DNG/TIFF 內嵌 JPEG 預覽擷取（供 DNG 辨識）
+│     │  ├─ PhotoUploadManager.java        辨識結果 HTTP POST 自動上傳與重試
 │     │  ├─ OceanApp.java                  Application 啟動 Python runtime、前後台回呼
 │     │  ├─ SettingsActivity.java          設定首頁
 │     │  ├─ AutoRecognizeSettingsActivity.java 自動辨識設定
@@ -83,7 +87,7 @@ android/
 │     │  ├─ ImagePagerAdapter.java         主頁/Viewer 圖片分頁
 │     │  ├─ ZoomImageView.java             縮放/拖曳/雙擊
 │     │  ├─ ResultStore.java               結果/預覽/原圖檔案儲存與容量裁切
-│     │  ├─ AppPreferences.java            Java-only 設定（自動辨識/Camera2 自動拍照）
+│     │  ├─ AppPreferences.java            Java-only 設定（自動辨識/自動上傳/Camera2 自動拍照）
 │     │  ├─ ProModeController.java         原廠相機專業模式切換狀態機
 │     │  ├─ AutoCaptureManager.java        Camera2 背景自動拍照
 │     │  ├─ CaptureAccessibilityService.java 原廠相機自動化與飛控整合核心
@@ -127,8 +131,9 @@ android/
 ### 權限
 - `CAMERA`：Camera2「自動拍照」與選圖。
 - `MANAGE_EXTERNAL_STORAGE`：原廠相機 50MP 自動拍照、管理 `DCIM/Camera`、容量刪除。
-- `INTERNET`：MAVLink TCP server/client。
-- `ACCESS_LOCAL_NETWORK`：Android 17 連 Wi-Fi 區域網路（SITL/地面站）。
+- `INTERNET`：MAVLink TCP server/client 與辨識結果自動上傳（HTTP POST port 8000）。
+- `ACCESS_LOCAL_NETWORK`：Android 17 連 wi-Fi/區域網路（SITL/地面站/radio）。
+- `android:usesCleartextTraffic="true"`：允許 HTTP 明文連到地面站 `http://10.223.0.10:8000`。
 - `KILL_BACKGROUND_PROCESSES`：停止拍照時關閉原廠相機背景程序。
 - `POST_NOTIFICATIONS`：Foreground 拍照通知與錯誤通知。
 - `WAKE_LOCK`：飛控心跳/拍照中保持螢幕常亮。
@@ -152,13 +157,14 @@ android/
 4. 若開啟：
    - 先以 EXIF 縮圖或 224 小圖跑 `OceanDetector.gate()` 純海分類（`ImageExifUtils` 處理 EXIF/解碼）。
    - 機率低於 `0.01` 視為純海，只顯示耗時與 0 個物件（仍保留預覽）。
-   - 否則解 1280 圖跑 `OceanDetector.detect()`，由 `OverlayRenderer` 畫旋轉框、顯示 JSON 物件數與各階段耗時。
-5. 結果存入 `prev_image`（主頁滑動歷史）；若開啟「自動辨識儲存」且偵測到物件，另存 `seg_image` 與 JSON。
+   - 否則以長邊 1920 解碼（50MP 8160×6120 → `inSampleSize=4` → **2040×1530**）跑 `OceanDetector.detect()`，由 `OverlayRenderer` 畫旋轉框、顯示物件數與各階段耗時；模型輸入仍固定 letterbox 到 1280×1280，模型本身不變。
+5. 結果存入 `prev_image`（主頁滑動歷史）；若開啟「自動辨識儲存」且偵測到物件，另存 `seg_image`。**畫框完成後 JSON 不保存並清除同名舊檔**。
 6. 每張圖的耗時存在對應 `.timing` 檔，左右滑動預覽時上方狀態列同步顯示。
+7. 若開啟「啟用自動上傳」，本次新產生的辨識結果圖（優先 `seg_image`，否則 `prev_image`）會交由 `PhotoUploadManager` 背景 POST 到 `http://10.223.0.10:8000/upload?name=<檔名>`，失敗重試 3 次；只傳圖片，不傳 JSON/timing。
 
 儲存上限（`ResultStore`）：
 - `seg_image`：超過 50GB 自動刪最舊。
-- `auto_capture_image`：超過 100GB 自動刪最舊。
+- `auto_capture_image`：超過 150GB 自動刪最舊。
 - `prev_image`：最多保留 50 張。
 
 ### 5.2 Camera2 自動拍照（「自動拍照」按鈕）
@@ -221,6 +227,7 @@ android/
    - `PhotoStorageGateway.readSize()` 讀寬高（Python 解析 DNG TIFF 標頭、JPEG 用 BitmapFactory）。
    - 非 50MP（40M～60M 像素）：刪除此檔、`wrongFormatCount++`；連續 3 次錯誤才 `fatalStop`，否則重新進專業模式。
    - 50MP：透過 `PhotoStorageGateway` 正規化 EXIF（DNG 跳過不改 EXIF）、登記容量清單、`capture_count++`、更新通知與 log `capture OK #N`。
+   - 若開啟「自動辨識」，交由獨立背景執行緒 `StockPhotoRecognizer.processFile()` 走與選圖/自動拍照相同的流程（224 分類 → 1920 長邊完整推論 → 畫框 → 存 `prev_image`/`seg_image` → 必要時自動上傳）。DNG 先用 `DngPreviewExtractor` 擷取 IFD0/SubIFD 內嵌 JPEG 預覽再辨識；找不到可用預覽時 log 記錄並跳過（不影響原 DNG 保存）。
 6. 停止拍照：
    - 設定 `running=false`、`stopped_by_user=true`、`last_error`、取消通知、移除主執行緒 callback。
    - 先按 Back 離開相機（若相機在前景），等待約 600ms 後 `killBackgroundProcesses("com.sec.android.app.camera")`，不使用 force-stop，避免重置專業模式參數。
@@ -321,12 +328,13 @@ android/
 
 ### 設定儲存分層
 - **Python `settings.py`**：原廠相機拍照設定與飛控設定（`auto_capture_50mp_prefs`：interval、延遲、running、stopped_by_user、capture_count、last_error、captured_files、fc_tcp_host/port、fc_serial_baud 等）；Java 透過 `SettingsGateway` 存取。
-- **Java `AppPreferences.java`**：自動辨識與 Camera2 自動拍照設定（`ocean_seg_prefs`：auto_recognize、auto_save、auto_capture_save、capture_interval_sec、capture_width/height、capture_shutter_ns）。
-- **`ResultStore.java`**：只負責 `seg_image`、`prev_image`、`auto_capture_image` 檔案 I/O 與容量裁切。
+- **Java `AppPreferences.java`**：自動辨識、自動上傳與 Camera2 自動拍照設定（`ocean_seg_prefs`：auto_recognize、auto_save、auto_upload、auto_capture_save、capture_interval_sec、capture_width/height、capture_shutter_ns）。
+- **`ResultStore.java`**：只負責 `seg_image`、`prev_image`、`auto_capture_image` 檔案 I/O 與容量裁切；不再寫入 JSON（只保留結果 JPEG 與 `.timing`）。
 
 ### 設定 → 自動辨識設定
-- 自動辨識：開啟/關閉（關閉時選圖只存預覽原圖，不跑模型）。
-- 自動辨識儲存：辨識到物件時是否自動存 `seg_image` 與 JSON。
+- 自動辨識：開啟/關閉（關閉時三個入口都只存原圖預覽，不跑模型；相機拍照也只保存原圖）。
+- 自動辨識儲存：辨識到物件時是否自動存 `seg_image`（不再存 JSON）。
+- 啟用自動上傳（預設關）：開啟後三個入口的新辨識結果圖都會嘗試上傳到地面站 `http://10.223.0.10:8000/upload`，對應電腦端 `ground_station/photo_upload_server.py`，檔案存到 `ground_station/uploads/`。上傳佇列不限制圖片格式（含 DNG），但略過 `.json`、`.timing`、`.part`。
 
 ### 設定 → 自動拍照設定（Camera2）
 - 自動拍照儲存
@@ -382,9 +390,10 @@ adb logcat -s AutoCapture50MP OceanSegPy OceanSeg
 ```
 
 常用 tag：
-- `AutoCapture50MP`：無障礙服務、拍照流程、MAVLink、飛控事件
+- `AutoCapture50MP`：無障礙服務、拍照流程、MAVLink、飛控事件、原廠相機背景辨識與上傳
 - `OceanSegPy`：Python runtime 與 PyBridge 錯誤
 - `OceanSeg`：NCNN 推論、分類器、Camera2
+- `OceanSegUpload`：辨識結果自動上傳（HttpURLConnection）
 
 ### capture_log.txt
 無障礙服務/飛控相關 log 會同時寫入：
@@ -412,6 +421,10 @@ pro mode: clicked 專業 ...
 pro mode: verified -> ready
 click #1 expected=YYYYMMDD_HHMMSS pending=1
 capture OK #1 path=... dims=8160x6120 elapsed=...ms
+stock recognition queued path=...
+stock-camera recognition OK path=... gate=... size=2040x1530 objects=... 耗時:...，上傳中 upload=...
+upload queued name=seg_...jpg size=...
+upload OK name=seg_...jpg size=... attempt=1
 FC landed/disarmed -> stop capture
 WATCHDOG: FC capture expected but not running -> force start
 ```
@@ -439,23 +452,28 @@ adb shell run-as com.ocean.segmentation cat shared_prefs/auto_capture_50mp_prefs
 2. **50MP 只在原廠相機專業模式**
    - 標準 Camera2 API 在 S24 Ultra 通常拿不到真 50MP；Camera2「自動拍照」主要是 12MP 路徑。
    - 專業模式 RAW 開啟時會輸出 DNG（8160×6120，130～200MB/張）；若需要 JPG，可在專業模式設定關閉 RAW（若系統支援）。
-3. **1 秒 RAW 50MP 長時間拍攝**
+   - DNG 辨識依賴檔案內嵌 JPEG 預覽（IFD0/SubIFD）；若該 DNG 沒有可用預覽，會跳過辨識並在 log 註記，但仍保留原 DNG 與容量管理。若需要完整 50MP 畫框輸出，建議專業模式關閉 RAW 使用 50MP JPG，或確認 DNG 預覽尺寸足夠。
+3. **自動上傳**
+   - 手機需連上可達 PC `10.223.0.10` 的網路（Wi-Fi 或 USB Ethernet → Doodle Labs radio），PC 需手動執行 `ground_station/photo_upload_server.py` 監聽 8000；Android 17 需允許「區域網路」權限。
+   - 上傳佇列為 App 行程內背景執行緒；若 App 程序被系統殺掉，尚未完成的佇列不會續傳。
+   - 自動上傳只傳辨識結果圖片，不上傳 JSON、`.timing` 或原始 DNG（除非日後把 DNG 加入上傳佇列；伺服器已支援任意格式與單檔 512MB）。
+4. **1 秒 RAW 50MP 長時間拍攝**
    - 單張 DNG 處理/寫入可能需數秒；相機忙碌時會忽略或排隊點擊，App 不會崩潰但實際張數可能少於點擊數。
    - 1 秒 × 15 分鐘 = 900 張，約 135～180GB；發熱、相機 RAW 緩衝與寫入速度都是瓶頸，不保證全部成功。
    - 延遲太久的 DNG 若超出 ±3 秒候選範圍或 30 秒 pending，可能不會被 App 配對與管理。
-4. **190GB 容量規則追蹤範圍**
+5. **190GB 容量規則追蹤範圍**
    - 只計算 App 追蹤清單內的照片；手動拍攝或未配對到的檔案不列入。
    - 規則為 >190GiB 或剩餘 <5GiB 時，排除最新 3 張與 30 秒內檔案後隨機刪舊檔。
-5. **手動拍照與飛控停止的衝突**
+6. **手動拍照與飛控停止的衝突**
    - 手動開始「相機拍照」後，如果飛控解鎖再上鎖/落地，飛控的 stop 事件會把目前拍照停掉。
    - 若手動開始時飛控心跳在線，之後心跳中斷超過 5 秒也會停掉。
    - 目前尚未區分 manual/FC 拍照來源；需要時可再加 owner 欄位。
-6. **背景啟動限制**
+7. **背景啟動限制**
    - 飛控/MAVLink 從背景觸發開相機，需要「顯示在其他應用程式上層」；未開啟時可能被 Android 攔截。
    - 首次安裝/重開機需解鎖；若 App 被 force-stop，需要重開 App 或重開無障礙服務。
-7. **GCS → 飛控 → 手機尚未完成**
+8. **GCS → 飛控 → 手機尚未完成**
    - 目前 USB/TCP 飛控 parser 只解析遙測，不處理飛控轉發的 `COMMAND_LONG`；詳見 `ground_station/README.md` 與 root `README.md`。
-8. **USB serial baud**
+9. **USB serial baud**
    - 目前沒有 baud UI，預設 57600；若飛控 USB CDC/ TELEM 使用 115200，需要修改 prefs `fc_serial_baud` 或後續加設定頁。
 
 ---

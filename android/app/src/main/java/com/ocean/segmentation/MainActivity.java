@@ -43,8 +43,8 @@ import java.util.List;
 
 public class MainActivity extends Activity {
 
-    // 分類器輸出的「有物件」機率低於此值就視為純海
-    private static final float GATE_OCEAN_THRESHOLD = 0.01f;
+    // 分類器輸出的「有物件」機率低於此值就視為純海（共用 RecognitionPipeline 常數）
+    private static final float GATE_OCEAN_THRESHOLD = RecognitionPipeline.GATE_OCEAN_THRESHOLD;
     private static final int REQ_CAMERA = 2;
     private static final int REQ_LOCAL_NETWORK = 3;
 
@@ -76,6 +76,8 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         photoStorage = new PhotoStorageGateway(this);
+        // 清掉舊版本留在 seg_image / prev_image 的 JSON，之後畫框完成也不再寫入 JSON
+        ResultStore.cleanupLegacyJson(this);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -383,12 +385,13 @@ public class MainActivity extends Activity {
         super.onConfigurationChanged(newConfig);
     }
 
-    // 回到主頁時更新相機拍照按鈕與權限對話框狀態。
+    // 回到主頁時更新相機拍照按鈕與權限對話框狀態，並重新載入背景產生的辨識結果。
     @Override
     protected void onResume() {
         super.onResume();
         updateStockCaptureButton();
         updateStockPermissionDialog();
+        reloadHistory(true);
     }
 
     // ---------- 相機拍照（原廠相機 50MP 專業模式自動化） ----------
@@ -673,49 +676,41 @@ public class MainActivity extends Activity {
                 return;
             }
 
-            Bitmap fullBitmap = ImageExifUtils.decodeSampled(this, uri, 1280);
+            // 解碼長邊 1920：50MP(8160×6120) 會以 inSampleSize=4 解成 2040×1530 畫框，
+            // 模型輸入仍由 JNI letterbox 至 1280×1280，模型本身不變
+            Bitmap fullBitmap = ImageExifUtils.decodeSampled(
+                    this, uri, RecognitionPipeline.FULL_DECODE_TARGET);
             fullBitmap = ImageExifUtils.applyOrientation(fullBitmap, exif.orientation);
             long t2 = SystemClock.elapsedRealtime();
             String json = OceanDetector.detect(fullBitmap);
             long t3 = SystemClock.elapsedRealtime();
 
             Bitmap overlay = OverlayRenderer.drawOverlay(fullBitmap, json);
+            int outW = fullBitmap.getWidth();
+            int outH = fullBitmap.getHeight();
+            fullBitmap.recycle();
             int count = OverlayRenderer.countObjects(json);
             long t4 = SystemClock.elapsedRealtime();
             Log.i("OceanSeg", "full decode=" + (t2 - t1) + "ms infer=" + (t3 - t2)
                     + "ms draw=" + (t4 - t3) + "ms total=" + (t4 - t0)
-                    + "ms objects=" + count);
+                    + "ms objects=" + count + " size=" + outW + "x" + outH);
             String timing = "耗時:篩選共" + (t1 - t0) + "ms(解碼" + (tGateDecode - t0)
                     + "+分類" + (t1 - tGateDecode) + "),推論共" + (t3 - t1)
                     + "ms(解碼" + (t2 - t1) + "ms+推論" + (t3 - t2) + "ms),畫框"
                     + (t4 - t3) + "ms,全部" + (t4 - t0) + "ms," + count + "個物件";
             status.setText(timing);
-            saveAndShowResult(overlay, json, count, timing);
+            saveAndShowResult(overlay, count, timing);
         } catch (Exception e) {
             status.setText("錯誤：" + e.getMessage());
         }
     }
 
-    // 把辨識結果存進 prev_image（歷史滑動區）並寫入耗時訊息，有開自動儲存再存 seg_image
-    private void saveAndShowResult(Bitmap overlay, String json, int count, String timing) {
-        File prevFile = null;
-        try {
-            prevFile = ResultStore.savePrevResult(this, overlay, json);
-        } catch (Exception ignored) {
-        }
-        String display = timing;
-        if (count > 0 && AppPreferences.isAutoSave(this)) {
-            try {
-                ResultStore.saveResult(this, overlay, json);
-                display = timing + "，已儲存";
-            } catch (Exception saveError) {
-                display = timing + "，儲存失敗";
-            }
-        }
-        status.setText(display);
-        if (prevFile != null) {
-            ResultStore.saveTiming(prevFile, display);
-        }
+    // 把辨識結果存進 prev_image（歷史滑動區）並寫入耗時訊息，有開自動儲存再存 seg_image；
+    // 共用 RecognitionPipeline：畫框後不保存 JSON，開啟自動上傳時嘗試上傳本次新結果圖
+    private void saveAndShowResult(Bitmap overlay, int count, String timing) {
+        RecognitionPipeline.SaveOutcome outcome =
+                RecognitionPipeline.saveRecognitionResult(this, overlay, count, timing);
+        status.setText(outcome.display);
         reloadHistory(true);
     }
 
@@ -866,12 +861,15 @@ public class MainActivity extends Activity {
                 }
                 return;
             }
-            Bitmap fullBitmap = ImageExifUtils.decodeJpegBytes(jpeg, 1280);
+            // 解碼長邊 1920：50MP 自動拍照 JPEG 畫框輸出約 2040×1530
+            Bitmap fullBitmap = ImageExifUtils.decodeJpegBytes(
+                    jpeg, RecognitionPipeline.FULL_DECODE_TARGET);
             fullBitmap = ImageExifUtils.applyOrientation(fullBitmap, orientation);
             long t2 = SystemClock.elapsedRealtime();
             String json = OceanDetector.detect(fullBitmap);
             long t3 = SystemClock.elapsedRealtime();
             Bitmap overlay = OverlayRenderer.drawOverlay(fullBitmap, json);
+            fullBitmap.recycle();
             int count = OverlayRenderer.countObjects(json);
             long t4 = SystemClock.elapsedRealtime();
             String timing = "耗時:篩選共" + (t1 - t0) + "ms(解碼" + (tGateDecode - t0)
@@ -880,7 +878,7 @@ public class MainActivity extends Activity {
                     + (t4 - t3) + "ms,全部" + (t4 - t0) + "ms," + count + "個物件";
             status.setText(timing);
             hintText.setText("自動拍照中...（再按一下結束）");
-            saveAndShowResult(overlay, json, count, timing);
+            saveAndShowResult(overlay, count, timing);
         } catch (Exception e) {
             hintText.setText("自動拍照辨識錯誤：" + e.getMessage());
         }

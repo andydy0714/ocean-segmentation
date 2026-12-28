@@ -70,6 +70,8 @@ public class CaptureAccessibilityService extends AccessibilityService {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final List<PendingCapture> pending = new ArrayList<>();
     private ExecutorService worker;
+    // 原廠相機新照片的辨識工作獨立排隊，避免與拍照檔案輪詢互相阻塞
+    private ExecutorService recognitionExecutor;
     private boolean connected = false;
     private volatile boolean running = false;
     private int generation = 0;
@@ -175,6 +177,9 @@ public class CaptureAccessibilityService extends AccessibilityService {
         super.onCreate();
         instance = this;
         worker = Executors.newSingleThreadExecutor();
+        recognitionExecutor = Executors.newSingleThreadExecutor();
+        // 清理舊版留在 seg_image / prev_image 的 JSON，避免佔用空間
+        ResultStore.cleanupLegacyJson(this);
         mavlinkGateway = new MavlinkGateway(this);
         photoStorage = new PhotoStorageGateway(this);
         screenWake = new ScreenWakeController(this);
@@ -658,6 +663,39 @@ public class CaptureAccessibilityService extends AccessibilityService {
                 + " elapsed=" + (now - pc.clickTime) + "ms");
         notifications.showOngoing("自動拍照中... 已拍 " + count
                 + " 張（" + wh[0] + "x" + wh[1] + "）");
+        // 若開啟自動辨識，將新拍到的原廠相機照片接入與選擇圖片/自動拍照相同的辨識流程
+        scheduleStockRecognition(file);
+    }
+
+    // 安排原廠相機新照片的背景後處理：自動辨識開啟時跑分類＋推論，關閉時只存原圖預覽
+    private void scheduleStockRecognition(final File file) {
+        if (file == null || !file.isFile()) return;
+        if (recognitionExecutor == null) return;
+        final Context appContext = getApplicationContext();
+        final String path = file.getAbsolutePath();
+        SessionLog.log(this, "stock photo postprocess queued path=" + path);
+        try {
+            recognitionExecutor.execute(new Runnable() {
+                // 在背景執行緒依設定載入模型並執行辨識或原圖預覽儲存。
+                @Override
+                public void run() {
+                    try {
+                        if (AppPreferences.isAutoRecognize(appContext)
+                                && !OceanDetector.init(appContext.getAssets())) {
+                            SessionLog.log(appContext,
+                                    "stock recognition skipped: model init failed");
+                            return;
+                        }
+                        StockPhotoRecognizer.processFile(appContext, new File(path),
+                                "stock-camera");
+                    } catch (Exception e) {
+                        SessionLog.log(appContext, "stock recognition error: " + e);
+                    }
+                }
+            });
+        } catch (Exception e) {
+            SessionLog.log(this, "stock recognition schedule failed: " + e);
+        }
     }
 
     // 關掉相機背景程序再重開（只用 killBackgroundProcesses，不用 force-stop 重置相機設定）
@@ -757,6 +795,10 @@ public class CaptureAccessibilityService extends AccessibilityService {
         if (worker != null) {
             worker.shutdownNow();
             worker = null;
+        }
+        if (recognitionExecutor != null) {
+            recognitionExecutor.shutdownNow();
+            recognitionExecutor = null;
         }
         if (mavlinkGateway != null) {
             mavlinkGateway.setCaptureRunning(false);

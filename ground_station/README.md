@@ -14,6 +14,7 @@
 | `sitl_common.py` | Docker SITL 測試共用常數、subprocess 與 Docker 容器控制 |
 | `sitl_phone.py` | adb 手機設定、無障礙服務重啟與 capture_log 輪詢 |
 | `sitl_mavlink.py` | MAVLink 控制端操作（EKF/GUIDED/解鎖/起飛/RTL/上鎖） |
+| `photo_upload_server.py` | 接收手機 App 自動上傳的辨識結果圖片（HTTP POST port 8000，存到 `uploads/`） |
 | `README.md` | 本文件 |
 
 電腦端依賴：
@@ -287,6 +288,42 @@ adb forward tcp:5760 tcp:5760
 | 有權限但相機不自動操作 | APK 更新後無障礙服務可能失效，到設定關閉再開啟 OceanSeg 無障礙服務 |
 | 背景開相機被攔截 | 允許「顯示在其他應用程式上層」 |
 | 拍照沒有成功張數 | 看 `capture_log.txt` 是否有 `shutter click failed`、`pending click expired`、`photo not 50MP`、`FATAL STOP` |
+
+---
+
+## 10. 照片上傳伺服器（`photo_upload_server.py`）
+
+用途：接收手機 App 開啟「設定 → 自動辨識設定 → 啟用自動上傳」後產生的辨識結果圖片。
+App 端固定送出 `POST http://10.223.0.10:8000/upload?name=<檔名>`，只上傳辨識後圖片，不上傳 JSON。
+
+### 啟動（手動）
+```powershell
+python ground_station\photo_upload_server.py
+```
+- 監聽 `0.0.0.0:8000`，檔案存到 `ground_station/uploads/`（同名檔會自動加時間戳，先寫 `.part` 再原子改名）。
+- 健康檢查：`http://10.223.0.10:8000/health` 回傳 `OK`。
+- 單檔上限 `MAX_BYTES = 512MB`，可容納 50MP DNG/RAW；格式不限制（App 目前自動上傳的是辨識結果 JPEG）。
+- 若只在本機測試可用 `curl`：
+  ```powershell
+  curl -sS http://127.0.0.1:8000/health
+  curl -sS -X POST --data-binary "@test.jpg" "http://127.0.0.1:8000/upload?name=test.jpg"
+  ```
+
+### 手機與 PC 經 radio 的網路配置（實測模式）
+拓撲：手機 USB-C → Doodle Labs BRK400 USB_DEV（USB Ethernet）→ 機載 Mesh Rider RM-1700-22M3 → 無線 Mesh → 地面 RM-1700-22M3 ETH1 → PC 網口。
+
+| 節點 | IP | 備註 |
+|---|---|---|
+| PC Ethernet | `10.223.0.10/16` | gateway/DNS `10.223.0.1` |
+| 手機 USB Ethernet | `10.223.0.150/16` | 關閉 Wi-Fi/行動數據，gateway/DNS `10.223.0.1` |
+| 機載 radio | `10.223.62.59` | |
+| 地面 radio | `10.223.62.75` | |
+
+- PC 防火牆需允許 TCP 8000 入站；Android 17 手機需允許 App「區域網路」權限。
+- 手機 App 的 `seg_image` 位於 `Android/data/com.ocean.segmentation/files/seg_image`，受 scoped storage 限制 Termux 無法直接讀取，因此由 App 自己 POST 上傳；PC 端 MTP 可見該資料夾。
+- 上傳結果可從手機 `capture_log.txt` 查看：`upload queued`、`upload OK`、`upload failed`、`upload GIVE UP`。
+
+---
 
 相關文件：
 - 根目錄 [`README.md`](../README.md)
