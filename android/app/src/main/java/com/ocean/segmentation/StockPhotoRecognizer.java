@@ -155,8 +155,10 @@ public final class StockPhotoRecognizer {
                     + "+分類" + (t1 - tGateDecode) + "),推論共" + (t3 - t1)
                     + "ms(解碼" + (t2 - t1) + "ms+推論" + (t3 - t2) + "ms),畫框"
                     + (t4 - t3) + "ms,全部" + (t4 - t0) + "ms," + count + "個物件";
+            PhotoMetadata metadata = PhotoMetadata.fromFile(
+                    context, file, isDng ? dngPreviewJpeg : null);
             RecognitionPipeline.SaveOutcome outcome = RecognitionPipeline.saveRecognitionResult(
-                    context, overlay, count, timing);
+                    context, overlay, count, timing, metadata);
             overlay.recycle();
             SessionLog.log(context, source + " recognition OK path=" + path
                     + " gate=" + objectProb + " size=" + outW + "x" + outH

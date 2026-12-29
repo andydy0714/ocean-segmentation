@@ -27,6 +27,14 @@ def log(message):
     print("[%s] %s" % (ts, message), flush=True)
 
 
+def clean_header(value, max_len=128):
+    """清理 HTTP header 值，移除換行並限制長度，避免 log injection。"""
+    if value is None:
+        return ""
+    text = str(value).replace("\r", " ").replace("\n", " ").strip()
+    return text[:max_len]
+
+
 class UploadHandler(BaseHTTPRequestHandler):
     # 關閉 BaseHTTPRequestHandler 預設的簡短 stderr 日誌，統一由 log() 輸出
     def log_message(self, fmt, *args):
@@ -72,7 +80,17 @@ class UploadHandler(BaseHTTPRequestHandler):
                 % (client, name, size))
             self.reply(413, "Invalid or too large Content-Length\n")
             return
-        log("[POST] /upload from %s name=%s size=%d bytes" % (client, name, size))
+        # 拍照時間與經緯度由手機放在 HTTP header（X-Photo-Time / X-Photo-Lat / X-Photo-Lon）
+        photo_time = clean_header(self.headers.get("X-Photo-Time", ""), 64)
+        if not photo_time:
+            time_ms = clean_header(self.headers.get("X-Photo-Time-Ms", ""), 32)
+            if time_ms:
+                photo_time = time_ms + "ms"
+        lat = clean_header(self.headers.get("X-Photo-Lat", ""), 32)
+        lon = clean_header(self.headers.get("X-Photo-Lon", ""), 32)
+        meta_text = " time=%s lat=%s lon=%s" % (photo_time or "-", lat or "-", lon or "-")
+        log("[POST] /upload from %s name=%s size=%d bytes%s"
+            % (client, name, size, meta_text))
 
         UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
         dst = UPLOAD_DIR / name
@@ -91,13 +109,13 @@ class UploadHandler(BaseHTTPRequestHandler):
             os.replace(part, dst)
             # 電腦端 elapsed_ms：從進入 do_POST 到檔案寫完改名（接收時間，不含 TCP 連線建立）
             elapsed_ms = (time.monotonic() - started) * 1000.0
-            log("[UPLOAD OK] saved=%s size=%d bytes from=%s elapsed_ms=%.0f"
-                % (dst.name, size, client, elapsed_ms))
+            log("[UPLOAD OK] saved=%s size=%d bytes from=%s elapsed_ms=%.0f%s"
+                % (dst.name, size, client, elapsed_ms, meta_text))
             self.reply(200, "OK %s %d\n" % (dst.name, size))
         except Exception as e:
             elapsed_ms = (time.monotonic() - started) * 1000.0
-            log("[UPLOAD FAIL] name=%s from=%s elapsed_ms=%.0f error=%s"
-                % (name, client, elapsed_ms, e))
+            log("[UPLOAD FAIL] name=%s from=%s elapsed_ms=%.0f error=%s%s"
+                % (name, client, elapsed_ms, e, meta_text))
             try:
                 part.unlink()
             except Exception:

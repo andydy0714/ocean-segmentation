@@ -329,9 +329,10 @@ android/
 ## 6. 設定頁與 UI
 
 ### 主頁
-- 上方：拍照圖庫、辨識結果、設定。
+- 上方：預覽區圖庫（`prev_image`）、Camera2圖庫（`auto_capture_image`）、辨識結果（`seg_image`）、設定。
 - 主預覽：ViewPager2，左右滑動切換 `prev_image` 歷史，可直接縮放/拖曳/雙擊。
-- 底部按鈕：選擇圖片、自動拍照、相機拍照。
+- 底部按鈕：選擇圖片、Camera2拍照、相機拍照。
+- 上傳 metadata：拍照時間（EXIF DateTimeOriginal / 檔案時間）與經緯度（EXIF GPS，無則手機 last known location）透過 HTTP headers `X-Photo-Time`/`X-Photo-Lat`/`X-Photo-Lon` 一併上傳；Manifest 新增位置權限，開 App 時與區域網路權限一起請求。
 - 狀態列：顯示目前圖片耗時/物件數或操作提示。
 
 ### 設定儲存分層

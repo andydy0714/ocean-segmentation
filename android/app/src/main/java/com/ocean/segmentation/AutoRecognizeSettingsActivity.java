@@ -58,9 +58,9 @@ public class AutoRecognizeSettingsActivity extends Activity {
                         AppPreferences.setAutoRecognize(AutoRecognizeSettingsActivity.this, isChecked);
                     }
                 }));
-        root.addView(makeHint("開啟後，選擇的圖片、自動拍照與相機拍照的照片都會進入推論流程，"
+        root.addView(makeHint("開啟後，選擇的圖片、Camera2拍照與相機拍照的照片都會進入推論流程，"
                 + "預覽區只新增畫框後的結果圖片；關閉時不執行推論，預覽區改為新增選擇圖片"
-                + "與自動拍照的原圖（不畫框）。"));
+                + "與Camera2拍照的原圖（不畫框）。"));
 
         View divider1 = new View(this);
         divider1.setBackgroundColor(0xFFE0E0E0);
@@ -95,7 +95,7 @@ public class AutoRecognizeSettingsActivity extends Activity {
                         AppPreferences.setAutoUpload(AutoRecognizeSettingsActivity.this, isChecked);
                     }
                 }));
-        root.addView(makeHint("開啟後，「選擇圖片」、「自動拍照」、「相機拍照」三個入口只要產生新的"
+        root.addView(makeHint("開啟後，「選擇圖片」、「Camera2拍照」、「相機拍照」三個入口只要產生新的"
                 + "辨識結果圖，就會在背景嘗試上傳到目前設定的地面站地址（需要地面站監聽port）。"
                 + "預設 " + AppPreferences.DEFAULT_UPLOAD_SERVER + "；需在電腦手動啟動 "
                 + "ground_station/photo_upload_server.py，可用 --port 指定相同 port，檔案存到 "

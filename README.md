@@ -22,7 +22,8 @@
 ### Android App（`android/`）
 - 手動選擇圖片辨識，結果可左右滑動、雙指縮放、拖曳、雙擊放大。
 - 設定 → 模型設定（第一個）：可調純海分類器門檻（預設 0.01）與 YOLO OBB 五類別門檻（fish/boat/bird/other=0.5、net=0.35）；輸入超出 0～1 不接受並恢復原值。
-- Camera2 背景自動拍照（「自動拍照」按鈕）。
+- 主頁頂部圖庫：預覽區圖庫（prev_image）、Camera2圖庫（auto_capture_image）、辨識結果（seg_image）、設定。
+- Camera2 背景拍照（「Camera2拍照」按鈕）。
 - Samsung 原廠相機自動化（「相機拍照」按鈕）：
   - 自動點「更多」→「專業」→ 驗證專業模式 → 定時按快門。
   - 專業模式解析度若因相機重啟退回 12MP（`BACK_CAMERA_PRO_PICTURE_SIZE_NORMAL`），會自動點一下解析度按鈕切回 50MP（`HIGH`）後才按快門。
@@ -33,6 +34,8 @@
 - 辨識結果自動上傳（選填）：
   - 設定頁可填上傳伺服器 IP 與 port（預設 `10.223.0.10:8000`），可測試 `GET /health`。
   - 新辨識結果以 Python `ocean_app/upload.py`（HTTP POST `/upload`）送到地面站 `photo_upload_server.py`，背景佇列、失敗重試 3 次，記錄手機端 `elapsed_ms`。
+  - 上傳同時附帶照片拍攝時間與經緯度（HTTP `X-Photo-Time` / `X-Photo-Time-Ms` / `X-Photo-Lat` / `X-Photo-Lon`）；優先讀照片 EXIF GPS，沒有時退回手機最近定位，地面站 log 會顯示 `time=... lat=... lon=...`。
+  - 位置權限（`ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION`）於開啟 App 時請求；拒絕仍可拍照上傳，只是經緯度留空。
 - 飛控整合：
   - USB Host serial（原生 USB CDC 或 FTDI/CP2102/CH340 USB-to-UART）。
   - TCP client（連 Docker SITL / 網路飛控 / USB_DEV USB Ethernet 經 radio 可達的 TCP MAVLink endpoint）。

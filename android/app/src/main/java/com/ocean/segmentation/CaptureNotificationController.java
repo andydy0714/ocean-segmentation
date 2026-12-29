@@ -34,8 +34,8 @@ public final class CaptureNotificationController {
                     context.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm == null) return;
             NotificationChannel channel = new NotificationChannel(
-                    CHANNEL_ID, "自動拍照狀態", NotificationManager.IMPORTANCE_LOW);
-            channel.setDescription("顯示自動拍照狀態與停止按鈕");
+                    CHANNEL_ID, "相機拍照狀態", NotificationManager.IMPORTANCE_LOW);
+            channel.setDescription("顯示相機拍照狀態與停止按鈕");
             nm.createNotificationChannel(channel);
         }
     }
@@ -52,7 +52,7 @@ public final class CaptureNotificationController {
         return nm != null && nm.areNotificationsEnabled();
     }
 
-    // 顯示「自動拍照中」的持續性前景通知。
+    // 顯示「相機拍照中」的持續性前景通知。
     public void showOngoing(String text) {
         if (!canNotify()) return;
         try {
@@ -70,13 +70,13 @@ public final class CaptureNotificationController {
 
             Notification.Action stopAction = new Notification.Action.Builder(
                     Icon.createWithResource(context, android.R.drawable.ic_media_pause),
-                    "停止自動拍照", stopPending).build();
+                    "停止相機拍照", stopPending).build();
 
             Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                     ? new Notification.Builder(context, CHANNEL_ID)
                     : new Notification.Builder(context);
             builder.setSmallIcon(android.R.drawable.ic_menu_camera)
-                    .setContentTitle("自動拍照 50MP")
+                    .setContentTitle("相機拍照 50MP")
                     .setContentText(text)
                     .setOngoing(true)
                     .setOnlyAlertOnce(true)
@@ -103,7 +103,7 @@ public final class CaptureNotificationController {
                     ? new Notification.Builder(context, CHANNEL_ID)
                     : new Notification.Builder(context);
             builder.setSmallIcon(android.R.drawable.stat_notify_error)
-                    .setContentTitle("自動拍照已停止")
+                    .setContentTitle("相機拍照已停止")
                     .setContentText(message)
                     .setStyle(new Notification.BigTextStyle().bigText(message))
                     .setAutoCancel(true)

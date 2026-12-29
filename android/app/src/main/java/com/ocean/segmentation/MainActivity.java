@@ -87,20 +87,38 @@ public class MainActivity extends Activity {
         View topSpacer = new View(this);
         topBar.addView(topSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
 
-        // 拍照圖庫（自動拍照原圖），放在辨識結果左邊
-        View captureGalleryBtn = makeIconButton("拍照圖庫", R.drawable.ic_camera,
+        // 預覽區圖庫（prev_image），放在 Camera2圖庫左邊
+        View previewGalleryBtn = makeIconButton("預覽區圖庫", R.drawable.ic_gallery,
                 new View.OnClickListener() {
-                    // 開啟拍照圖庫（自動拍照原圖）。
+                    // 開啟預覽區圖庫（prev_image）。
                     @Override
                     public void onClick(View v) {
                         if (!capturing) {
                             Intent intent = new Intent(MainActivity.this, GalleryActivity.class);
-                            intent.putExtra(GalleryActivity.EXTRA_AUTO_CAPTURE, true);
+                            intent.putExtra(GalleryActivity.EXTRA_MODE, GalleryActivity.MODE_PREV);
                             startActivity(intent);
                         }
                     }
                 });
-        topBar.addView(captureGalleryBtn);
+        topBar.addView(previewGalleryBtn);
+
+        // Camera2圖庫（Camera2拍照原圖），放在辨識結果左邊
+        View captureGalleryBtn = makeIconButton("Camera2圖庫", R.drawable.ic_camera,
+                new View.OnClickListener() {
+                    // 開啟 Camera2圖庫（Camera2拍照原圖）。
+                    @Override
+                    public void onClick(View v) {
+                        if (!capturing) {
+                            Intent intent = new Intent(MainActivity.this, GalleryActivity.class);
+                            intent.putExtra(GalleryActivity.EXTRA_MODE, GalleryActivity.MODE_AUTO);
+                            startActivity(intent);
+                        }
+                    }
+                });
+        LinearLayout.LayoutParams captureLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        captureLp.leftMargin = dp(4);
+        topBar.addView(captureGalleryBtn, captureLp);
 
         View galleryBtn = makeIconButton("辨識結果", R.drawable.ic_gallery,
                 new View.OnClickListener() {
@@ -108,7 +126,9 @@ public class MainActivity extends Activity {
                     @Override
                     public void onClick(View v) {
                         if (!capturing) {
-                            startActivity(new Intent(MainActivity.this, GalleryActivity.class));
+                            Intent intent = new Intent(MainActivity.this, GalleryActivity.class);
+                            intent.putExtra(GalleryActivity.EXTRA_MODE, GalleryActivity.MODE_SEG);
+                            startActivity(intent);
                         }
                     }
                 });
@@ -206,7 +226,7 @@ public class MainActivity extends Activity {
         autoButton.setElevation(0f);
         autoButton.setTranslationZ(0f);
         autoLabel = new TextView(this);
-        autoLabel.setText("自動拍照");
+        autoLabel.setText("Camera2拍照");
         autoLabel.setTextSize(14);
         autoLabel.setTextColor(0xFF222222);
         autoLabel.setGravity(Gravity.CENTER);
@@ -312,12 +332,20 @@ public class MainActivity extends Activity {
 
         reloadHistory(true);
 
-        // Android 17 起連線到區域網路（SITL/地面站）需要 ACCESS_LOCAL_NETWORK 執行期權限
+        // Android 17 區域網路權限 + 照片 metadata 位置權限（拒絕位置仍可拍照，經緯度留空）
+        List<String> neededPermissions = new ArrayList<>();
         if (Build.VERSION.SDK_INT >= 37
                 && checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK)
                 != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.ACCESS_LOCAL_NETWORK},
-                    REQ_LOCAL_NETWORK);
+            neededPermissions.add(Manifest.permission.ACCESS_LOCAL_NETWORK);
+        }
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+                != PackageManager.PERMISSION_GRANTED) {
+            neededPermissions.add(Manifest.permission.ACCESS_FINE_LOCATION);
+            neededPermissions.add(Manifest.permission.ACCESS_COARSE_LOCATION);
+        }
+        if (!neededPermissions.isEmpty()) {
+            requestPermissions(neededPermissions.toArray(new String[0]), REQ_LOCAL_NETWORK);
         }
     }
 
@@ -698,17 +726,19 @@ public class MainActivity extends Activity {
                     + "ms(解碼" + (t2 - t1) + "ms+推論" + (t3 - t2) + "ms),畫框"
                     + (t4 - t3) + "ms,全部" + (t4 - t0) + "ms," + count + "個物件";
             status.setText(timing);
-            saveAndShowResult(overlay, count, timing);
+            PhotoMetadata metadata = PhotoMetadata.fromUri(this, uri);
+            saveAndShowResult(overlay, count, timing, metadata);
         } catch (Exception e) {
             status.setText("錯誤：" + e.getMessage());
         }
     }
 
     // 把辨識結果存進 prev_image（歷史滑動區）並寫入耗時訊息，有開自動儲存再存 seg_image；
-    // 共用 RecognitionPipeline：畫框後不保存 JSON，開啟自動上傳時嘗試上傳本次新結果圖
-    private void saveAndShowResult(Bitmap overlay, int count, String timing) {
+    // 共用 RecognitionPipeline：畫框後不保存 JSON，開啟自動上傳時嘗試上傳本次新結果圖與拍照 metadata
+    private void saveAndShowResult(Bitmap overlay, int count, String timing,
+                                   PhotoMetadata metadata) {
         RecognitionPipeline.SaveOutcome outcome =
-                RecognitionPipeline.saveRecognitionResult(this, overlay, count, timing);
+                RecognitionPipeline.saveRecognitionResult(this, overlay, count, timing, metadata);
         status.setText(outcome.display);
         reloadHistory(true);
     }
@@ -743,7 +773,7 @@ public class MainActivity extends Activity {
                     && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
                 beginAutoCapture();
             } else {
-                hintText.setText("需要相機權限才能自動拍照");
+                hintText.setText("需要相機權限才能Camera2拍照");
             }
         } else if (requestCode == REQ_LOCAL_NETWORK) {
             boolean granted = grantResults.length > 0
@@ -768,7 +798,7 @@ public class MainActivity extends Activity {
         autoLabel.setVisibility(View.GONE);
         autoPause.setVisibility(View.VISIBLE);
         autoProgress.setVisibility(View.VISIBLE);
-        hintText.setText("自動拍照中...（再按一下結束）");
+        hintText.setText("Camera2拍照中...（再按一下結束）");
 
         captureManager = new AutoCaptureManager(this, new AutoCaptureManager.Callback() {
             // 收到自動拍照的 JPEG 後進行辨識流程。
@@ -781,7 +811,7 @@ public class MainActivity extends Activity {
             @Override
             public void onError(String message) {
                 stopAutoCapture();
-                hintText.setText("自動拍照錯誤：" + message);
+                hintText.setText("Camera2拍照錯誤：" + message);
             }
         });
         captureManager.start();
@@ -808,7 +838,7 @@ public class MainActivity extends Activity {
         autoLabel.setVisibility(View.VISIBLE);
         autoPause.setVisibility(View.GONE);
         autoProgress.setVisibility(View.GONE);
-        hintText.setText("已停止自動拍照");
+        hintText.setText("已停止Camera2拍照");
     }
 
     // 相機拍到的 JPEG bytes：走篩選→完整推論→畫框→存入 prev_image
@@ -832,7 +862,7 @@ public class MainActivity extends Activity {
                     ResultStore.savePrevOriginal(this, original);
                 } catch (Exception ignored) {
                 }
-                hintText.setText("自動拍照中...（再按一下結束）");
+                hintText.setText("Camera2拍照中...（再按一下結束）");
                 reloadHistory(true);
                 return;
             }
@@ -848,7 +878,7 @@ public class MainActivity extends Activity {
                 String timing = "耗時:篩選共" + (t1 - t0) + "ms(解碼" + (tGateDecode - t0)
                         + "+分類" + (t1 - tGateDecode) + "),全部" + (t1 - t0) + "ms,0個物件";
                 status.setText(timing);
-                hintText.setText("自動拍照中...（再按一下結束）");
+                hintText.setText("Camera2拍照中...（再按一下結束）");
                 // 純海沒通過篩選也把圖片加入預覽區（不畫框，保留篩選耗時）
                 try {
                     Bitmap preview = ImageExifUtils.decodeJpegBytes(jpeg, 1600);
@@ -877,10 +907,11 @@ public class MainActivity extends Activity {
                     + "ms(解碼" + (t2 - t1) + "ms+推論" + (t3 - t2) + "ms),畫框"
                     + (t4 - t3) + "ms,全部" + (t4 - t0) + "ms," + count + "個物件";
             status.setText(timing);
-            hintText.setText("自動拍照中...（再按一下結束）");
-            saveAndShowResult(overlay, count, timing);
+            hintText.setText("Camera2拍照中...（再按一下結束）");
+            PhotoMetadata metadata = PhotoMetadata.fromJpegBytes(this, jpeg);
+            saveAndShowResult(overlay, count, timing, metadata);
         } catch (Exception e) {
-            hintText.setText("自動拍照辨識錯誤：" + e.getMessage());
+            hintText.setText("Camera2拍照辨識錯誤：" + e.getMessage());
         }
     }
 

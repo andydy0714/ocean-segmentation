@@ -9,10 +9,10 @@ import android.view.ViewGroup;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-/** 設定頁面：模型設定、自動辨識設定、自動拍照設定與相機拍照設定入口。 */
+/** 設定頁面：模型設定、自動辨識設定、Camera2拍照設定與相機拍照設定入口。 */
 public class SettingsActivity extends Activity {
 
-    // 建立設定首頁，列出自動辨識、自動拍照與相機拍照設定入口。
+    // 建立設定首頁，列出自動辨識、Camera2拍照與相機拍照設定入口。
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -59,8 +59,8 @@ public class SettingsActivity extends Activity {
         root.addView(divider2, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 2));
 
-        // 自動拍照設定
-        root.addView(makeSettingRow("自動拍照設定", AutoCaptureSettingsActivity.class));
+        // Camera2拍照設定
+        root.addView(makeSettingRow("Camera2拍照設定", AutoCaptureSettingsActivity.class));
 
         View divider3 = new View(this);
         divider3.setBackgroundColor(0xFFE0E0E0);

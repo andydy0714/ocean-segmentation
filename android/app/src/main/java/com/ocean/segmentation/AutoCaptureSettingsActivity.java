@@ -21,7 +21,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
-/** 自動拍照設定子頁面：調整拍照間隔與拍照畫素。 */
+/** Camera2拍照設定子頁面：調整拍照間隔與拍照畫素。 */
 public class AutoCaptureSettingsActivity extends Activity {
 
     private static final int[] INTERVAL_VALUES = {1, 5, 10, 30, 60, 300, 600};
@@ -37,7 +37,7 @@ public class AutoCaptureSettingsActivity extends Activity {
     private Spinner sizeSpinner;
     private List<Size> sizes = new ArrayList<>();
 
-    // 建立自動拍照設定頁（儲存開關、間隔、畫素、快門）。
+    // 建立Camera2拍照設定頁（儲存開關、間隔、畫素、快門）。
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -52,7 +52,7 @@ public class AutoCaptureSettingsActivity extends Activity {
         topBar.setGravity(Gravity.CENTER_VERTICAL);
         topBar.addView(UiUtil.makeBackArrow(this));
         TextView title = new TextView(this);
-        title.setText("自動拍照設定");
+        title.setText("Camera2拍照設定");
         title.setTextSize(20);
         title.setTextColor(0xFF222222);
         LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
@@ -66,13 +66,13 @@ public class AutoCaptureSettingsActivity extends Activity {
         root.addView(divider, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 2));
 
-        // 自動拍照儲存：開啟後原始拍照 JPEG 存入 auto_capture_image
+        // Camera2拍照儲存：開啟後原始拍照 JPEG 存入 auto_capture_image
         LinearLayout saveRow = new LinearLayout(this);
         saveRow.setOrientation(LinearLayout.HORIZONTAL);
         saveRow.setGravity(Gravity.CENTER_VERTICAL);
         saveRow.setPadding(0, 28, 0, 12);
         TextView saveLabel = new TextView(this);
-        saveLabel.setText("自動拍照儲存");
+        saveLabel.setText("Camera2拍照儲存");
         saveLabel.setTextSize(17);
         saveLabel.setTextColor(0xFF222222);
         saveRow.addView(saveLabel, new LinearLayout.LayoutParams(
@@ -80,7 +80,7 @@ public class AutoCaptureSettingsActivity extends Activity {
         Switch saveToggle = new Switch(this);
         saveToggle.setChecked(AppPreferences.isAutoCaptureSave(this));
         saveToggle.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
-            // 切換自動拍照是否儲存照片。
+            // 切換Camera2拍照是否儲存照片。
             @Override
             public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
                 AppPreferences.setAutoCaptureSave(AutoCaptureSettingsActivity.this, isChecked);
@@ -90,8 +90,8 @@ public class AutoCaptureSettingsActivity extends Activity {
         root.addView(saveRow);
 
         TextView saveHint = new TextView(this);
-        saveHint.setText("開啟後，自動拍照的原始 JPEG 會存到 App 的 auto_capture_image 資料夾"
-                + "（主頁「拍照圖庫」可查看；超過 100GB 會自動刪除最舊原圖）。");
+        saveHint.setText("開啟後，Camera2拍照的原始 JPEG 會存到 App 的 auto_capture_image 資料夾"
+                + "（主頁「Camera2圖庫」可查看；超過 150GB 會自動刪除最舊原圖）。");
         saveHint.setTextSize(13);
         saveHint.setTextColor(0xFF666666);
         saveHint.setLineSpacing(0f, 1.2f);

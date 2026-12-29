@@ -32,12 +32,17 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** 辨識結果相簿：格狀縮圖、點擊觀看、長按多選刪除（圖片 + 同名 JSON）。 */
+/** 圖庫：辨識結果（seg_image）、預覽區（prev_image）、Camera2 拍照原圖（auto_capture_image）。 */
 public class GalleryActivity extends Activity {
 
+    // 舊版相容 extra（true=auto_capture_image，false=seg_image）
     public static final String EXTRA_AUTO_CAPTURE = "auto_capture";
+    public static final String EXTRA_MODE = "gallery_mode";
+    public static final String MODE_SEG = "seg";
+    public static final String MODE_PREV = "prev";
+    public static final String MODE_AUTO = "auto";
 
-    private boolean autoCaptureMode = false;
+    private String galleryMode = MODE_SEG;
     private String pageTitle = "辨識結果";
     private GridView grid;
     private TextView title;
@@ -55,12 +60,23 @@ public class GalleryActivity extends Activity {
     private LruCache<String, Bitmap> thumbCache;
     private int itemSize;
 
-    // 建立相簿頁並依模式（辨識結果/自動拍照）載入圖片。
+    // 建立相簿頁並依模式（辨識結果 / 預覽區 / Camera2拍照）載入圖片。
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        autoCaptureMode = getIntent().getBooleanExtra(EXTRA_AUTO_CAPTURE, false);
-        pageTitle = autoCaptureMode ? "拍照圖庫" : "辨識結果";
+        galleryMode = getIntent().getStringExtra(EXTRA_MODE);
+        if (galleryMode == null) {
+            galleryMode = getIntent().getBooleanExtra(EXTRA_AUTO_CAPTURE, false)
+                    ? MODE_AUTO : MODE_SEG;
+        }
+        if (MODE_PREV.equals(galleryMode)) {
+            pageTitle = "預覽區圖庫";
+        } else if (MODE_AUTO.equals(galleryMode)) {
+            pageTitle = "Camera2圖庫";
+        } else {
+            galleryMode = MODE_SEG;
+            pageTitle = "辨識結果";
+        }
 
         executor = Executors.newFixedThreadPool(2);
         mainHandler = new Handler(Looper.getMainLooper());
@@ -149,9 +165,13 @@ public class GalleryActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         emptyView = new TextView(this);
-        emptyView.setText(autoCaptureMode
-                ? "尚無拍照原圖\n開啟右上角「設定」→「自動拍照設定」中的\n「自動拍照儲存」後，原圖會出現在這裡"
-                : "尚無辨識結果\n開啟右上角「設定」→「自動辨識設定」中的\n「自動辨識儲存」後，辨識後的圖片會出現在這裡");
+        if (MODE_PREV.equals(galleryMode)) {
+            emptyView.setText("尚無預覽區圖片\n開啟右上角「設定」→「自動辨識設定」中的\n「自動辨識」後，畫框或原圖預覽會出現在這裡");
+        } else if (MODE_AUTO.equals(galleryMode)) {
+            emptyView.setText("尚無 Camera2 拍照原圖\n開啟右上角「設定」→「Camera2拍照設定」中的\n「Camera2拍照儲存」後，原圖會出現在這裡");
+        } else {
+            emptyView.setText("尚無辨識結果\n開啟右上角「設定」→「自動辨識設定」中的\n「自動辨識儲存」後，辨識後的圖片會出現在這裡");
+        }
         emptyView.setTextSize(15);
         emptyView.setTextColor(0xFF888888);
         emptyView.setGravity(Gravity.CENTER);
@@ -229,9 +249,13 @@ public class GalleryActivity extends Activity {
     // 重新掃描目錄中的圖片並更新縮圖介面。
     private void refresh() {
         images.clear();
-        images.addAll(autoCaptureMode
-                ? ResultStore.listAutoCaptureImages(this)
-                : ResultStore.listImages(this));
+        if (MODE_PREV.equals(galleryMode)) {
+            images.addAll(ResultStore.listPrevImages(this));
+        } else if (MODE_AUTO.equals(galleryMode)) {
+            images.addAll(ResultStore.listAutoCaptureImages(this));
+        } else {
+            images.addAll(ResultStore.listImages(this));
+        }
         selectedPaths.clear();
         selectionMode = false;
         adapter.notifyDataSetChanged();
@@ -301,9 +325,9 @@ public class GalleryActivity extends Activity {
         }
         new AlertDialog.Builder(this)
                 .setTitle("刪除")
-                .setMessage("確定刪除選取的 " + toDelete.size() + " 張圖片和對應 JSON？")
+                .setMessage("確定刪除選取的 " + toDelete.size() + " 張圖片和對應檔案？")
                 .setPositiveButton("刪除", new DialogInterface.OnClickListener() {
-                    // 確認刪除選取的圖片與對應 JSON。
+                    // 確認刪除選取的圖片與對應檔案。
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
                         for (String path : toDelete) {
@@ -318,12 +342,14 @@ public class GalleryActivity extends Activity {
                 .show();
     }
 
-    // 確認刪除整個資料夾的全部圖片（與 JSON／耗時檔）
+    // 確認刪除整個資料夾的全部圖片（與相關檔案）
     private void confirmDeleteAll() {
         if (images.isEmpty()) return;
-        String message = autoCaptureMode
-                ? "確定刪除「拍照圖庫」全部 " + images.size() + " 張圖片？"
-                : "確定刪除「辨識結果」全部 " + images.size() + " 張圖片和對應 JSON？";
+        String label;
+        if (MODE_PREV.equals(galleryMode)) label = "預覽區圖庫";
+        else if (MODE_AUTO.equals(galleryMode)) label = "Camera2圖庫";
+        else label = "辨識結果";
+        String message = "確定刪除「" + label + "」全部 " + images.size() + " 張圖片？";
         new AlertDialog.Builder(this)
                 .setTitle("刪除全部")
                 .setMessage(message)
@@ -331,7 +357,7 @@ public class GalleryActivity extends Activity {
                     // 確認刪除目前資料夾全部圖片與相關檔案。
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
-                        ResultStore.clearDir(GalleryActivity.this, autoCaptureMode);
+                        ResultStore.clearKind(GalleryActivity.this, galleryMode);
                         thumbCache.evictAll();
                         selectedPaths.clear();
                         selectionMode = false;

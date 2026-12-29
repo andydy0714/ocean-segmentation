@@ -194,9 +194,8 @@ def delete_pair(image_path):
             pass
 
 
-def clear_dir(context, auto_capture):
-    """清空指定目錄所有檔案。"""
-    kind = "auto" if auto_capture else "seg"
+def clear_kind(context, kind):
+    """清空指定類型目錄（seg/prev/auto）所有檔案。"""
     dir_path = get_dir_path(context, kind)
     if not dir_path or not os.path.isdir(dir_path):
         return
@@ -210,6 +209,11 @@ def clear_dir(context, auto_capture):
                 pass
     except Exception:
         pass
+
+
+def clear_dir(context, auto_capture):
+    """相容舊介面：清空 seg 或 auto 目錄所有檔案。"""
+    clear_kind(context, "auto" if auto_capture else "seg")
 
 
 def _timestamp_stem():

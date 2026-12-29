@@ -46,9 +46,16 @@ public final class RecognitionPipeline {
     private RecognitionPipeline() {
     }
 
-    // 儲存畫框結果，必要時自動上傳，回傳可顯示於主頁狀態列的完整文字
+    // 儲存畫框結果（不帶拍攝 metadata），必要時自動上傳
     public static SaveOutcome saveRecognitionResult(Context context, Bitmap overlay,
                                                     int count, String timing) {
+        return saveRecognitionResult(context, overlay, count, timing, null);
+    }
+
+    // 儲存畫框結果，必要時自動上傳（附拍照時間與經緯度 metadata）
+    public static SaveOutcome saveRecognitionResult(Context context, Bitmap overlay,
+                                                    int count, String timing,
+                                                    PhotoMetadata metadata) {
         SaveOutcome outcome = new SaveOutcome();
         File prevFile = null;
         try {
@@ -74,7 +81,7 @@ public final class RecognitionPipeline {
         // 一次辨識只上傳一張結果圖：有 seg_image 就傳 seg_image，否則傳 prev_image
         File uploadFile = savedFile != null ? savedFile : prevFile;
         if (uploadFile != null && AppPreferences.isAutoUpload(context)) {
-            if (PhotoUploadManager.enqueue(context, uploadFile)) {
+            if (PhotoUploadManager.enqueue(context, uploadFile, metadata)) {
                 outcome.uploadQueued = true;
                 outcome.uploadFile = uploadFile;
                 display = display + "，上傳中";

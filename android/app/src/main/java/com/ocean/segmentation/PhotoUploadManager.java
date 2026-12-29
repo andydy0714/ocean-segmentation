@@ -35,10 +35,18 @@ public final class PhotoUploadManager {
         return PyBridge.uploadGetUploadEndpoint(context);
     }
 
-    // 將圖片交給 Python 背景上傳佇列；成功排入回傳 true
+    // 將圖片交給 Python 背景上傳佇列（不帶拍攝 metadata）；成功排入回傳 true
     public static boolean enqueue(Context context, File file) {
+        return enqueue(context, file, null);
+    }
+
+    // 將圖片與拍照時間/經緯度交給 Python 背景上傳佇列
+    public static boolean enqueue(Context context, File file, PhotoMetadata metadata) {
         if (context == null || file == null) return false;
-        return PyBridge.uploadEnqueue(context, file.getAbsolutePath());
+        long timeMs = metadata != null ? metadata.captureTimeMs : 0L;
+        String lat = metadata != null ? metadata.latitudeText() : "";
+        String lon = metadata != null ? metadata.longitudeText() : "";
+        return PyBridge.uploadEnqueue(context, file.getAbsolutePath(), timeMs, lat, lon);
     }
 
     // 以 Python HTTP GET /health 測試連線（同步方法，呼叫端需在背景執行緒執行）

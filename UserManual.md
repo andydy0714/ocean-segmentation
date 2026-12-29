@@ -272,9 +272,10 @@ adb install -r android\app\build\outputs\apk\debug\app-debug.apk
 > 首次安裝必須手動設定上述權限；之後重開機解鎖後，Android 會自動重新綁定已開啟的無障礙服務，不必手動開 App 畫面。若 App 被系統 force-stop，需重新開一次 App 或重開無障礙服務。
 
 ### 主畫面功能
-- 右上：`拍照圖庫`、`辨識結果`、`設定`。
+- 右上：`預覽區圖庫`（`prev_image`）、`Camera2圖庫`（`auto_capture_image`）、`辨識結果`（`seg_image`）、`設定`。
 - 主預覽：ViewPager2 左右滑動切換 `prev_image` 歷史圖，直接雙指縮放、拖曳、雙擊放大/還原；上方狀態列顯示每張圖的篩選/解碼/推論/畫框耗時與物件數。
-- 底部：`選擇圖片`、`自動拍照`、`相機拍照`。
+- 底部：`選擇圖片`、`Camera2拍照`、`相機拍照`。
+- 上傳時會附帶照片拍攝時間與經緯度（HTTP headers `X-Photo-Time`、`X-Photo-Time-Ms`、`X-Photo-Lat`、`X-Photo-Lon`）；優先讀 EXIF GPS，沒有時使用手機最近定位。地面站伺服器 log 會顯示 `time=... lat=... lon=...`。開 App 時會請求位置權限；拒絕仍可拍照上傳，經緯度顯示 `-`。
 
 ### 「選擇圖片」
 - 開啟 Samsung 相簿或系統文件選擇器。

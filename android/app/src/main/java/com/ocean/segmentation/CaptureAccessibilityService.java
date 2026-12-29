@@ -28,7 +28,7 @@ import java.util.concurrent.Executors;
  * - 拍照前檢查容量（190GB / 剩餘 5GB，隨機刪舊照片）
  * - 相機真的離開前景或長時間沒有成功照片時，才在冷卻 10 秒後重開相機
  * - 拍照後把 EXIF Orientation 正規化為橫向
- * - 通知列提供「停止自動拍照」；最近使用程式划掉 App 時停止一切並恢復自動旋轉
+ * - 通知列提供「停止相機拍照」；最近使用程式划掉 App 時停止一切並恢復自動旋轉
  */
 public class CaptureAccessibilityService extends AccessibilityService {
 
@@ -251,7 +251,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
                 resetRuntimeState();
             }
             lastLaunchAttempt = SystemClock.uptimeMillis();
-            notifications.showOngoing("自動拍照中...");
+            notifications.showOngoing("相機拍照中...");
             scheduleLoop(0);
         }
     }
@@ -306,13 +306,13 @@ public class CaptureAccessibilityService extends AccessibilityService {
         lastLaunchAttempt = SystemClock.uptimeMillis();
         SessionLog.log(this, "START capture loop interval="
                 + CaptureConfig.getIntervalMs(this) + "ms");
-        notifications.showOngoing("自動拍照中...");
+        notifications.showOngoing("相機拍照中...");
         if (connected) {
             scheduleLoop(0);
         }
     }
 
-    // 停止自動拍照：更新狀態、取消通知、關閉相機並釋放 WakeLock。
+    // 停止相機拍照：更新狀態、取消通知、關閉相機並釋放 WakeLock。
     public void stopCapture(String reason) {
         boolean wasRunning = running;
         running = false;
@@ -700,7 +700,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
         SessionLog.log(this, "capture OK #" + count + " path=" + path
                 + " size=" + file.length() + " dims=" + wh[0] + "x" + wh[1]
                 + " elapsed=" + (now - pc.clickTime) + "ms");
-        notifications.showOngoing("自動拍照中... 已拍 " + count
+        notifications.showOngoing("相機拍照中... 已拍 " + count
                 + " 張（" + wh[0] + "x" + wh[1] + "）");
         // 若開啟自動辨識，將新拍到的原廠相機照片接入與選擇圖片/自動拍照相同的辨識流程
         scheduleStockRecognition(file);

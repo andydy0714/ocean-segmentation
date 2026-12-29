@@ -17,6 +17,7 @@ import queue
 import re
 import threading
 import time
+from datetime import datetime
 from urllib.parse import quote
 
 from ocean_app import settings as app_settings
@@ -137,7 +138,70 @@ def _content_type(file_name):
     return "application/octet-stream"
 
 
-def post_file(server_address, file_path):
+def _clean_header(value, max_len=128):
+    """清除 header 值的換行/多餘空白並限制長度，避免 log injection。"""
+    if value is None:
+        return ""
+    text = str(value).replace("\r", " ").replace("\n", " ").strip()
+    return text[:max_len]
+
+
+def _format_capture_time(capture_time_ms):
+    """把 epoch ms 轉成含時區 ISO 8601 字串（無法轉換回傳空字串）。"""
+    try:
+        ms = int(capture_time_ms)
+        if ms <= 0:
+            return ""
+        return datetime.fromtimestamp(ms / 1000.0).astimezone().isoformat(
+            timespec="seconds")
+    except Exception:
+        return ""
+
+
+def _metadata_headers(meta):
+    """由拍照 metadata dict 產生上傳 HTTP headers（時間 + 經緯度）。"""
+    if not meta:
+        return {}
+    headers = {}
+    time_ms = meta.get("capture_time_ms", 0)
+    if time_ms:
+        headers["X-Photo-Time-Ms"] = _clean_header(time_ms, 32)
+        iso = _format_capture_time(time_ms)
+        if iso:
+            headers["X-Photo-Time"] = _clean_header(iso, 64)
+    lat = _clean_header(meta.get("latitude", ""), 32)
+    lon = _clean_header(meta.get("longitude", ""), 32)
+    if lat:
+        headers["X-Photo-Lat"] = lat
+    if lon:
+        headers["X-Photo-Lon"] = lon
+    return headers
+
+
+def _metadata_log(meta):
+    """產生附加在 App log 的拍照時間/經緯度文字。"""
+    if not meta:
+        return ""
+    time_text = _format_capture_time(meta.get("capture_time_ms", 0)) or "-"
+    lat = _clean_header(meta.get("latitude", ""), 32) or "-"
+    lon = _clean_header(meta.get("longitude", ""), 32) or "-"
+    return " capture_time=%s lat=%s lon=%s" % (time_text, lat, lon)
+
+
+def _photo_meta(capture_time_ms=0, latitude="", longitude=""):
+    """建立上傳拍照 metadata dict。"""
+    try:
+        t = int(capture_time_ms)
+    except Exception:
+        t = 0
+    return {
+        "capture_time_ms": t if t > 0 else 0,
+        "latitude": _clean_header(latitude, 32),
+        "longitude": _clean_header(longitude, 32),
+    }
+
+
+def post_file(server_address, file_path, meta=None):
     """以 HTTP POST 串流上傳檔案，回傳 HTTP 狀態碼（純網路函式，可獨立測試）。"""
     host, port = _parse_server(server_address)
     path = str(file_path)
@@ -155,6 +219,8 @@ def post_file(server_address, file_path):
         conn.putheader("Content-Type", _content_type(name))
         conn.putheader("Content-Length", str(size))
         conn.putheader("Connection", "close")
+        for key, value in _metadata_headers(meta).items():
+            conn.putheader(key, value)
         conn.endheaders()
         with open(path, "rb") as f:
             while True:
@@ -176,7 +242,8 @@ def post_file(server_address, file_path):
             pass
 
 
-def upload_with_retry(context, file_path, attempts=MAX_ATTEMPTS, retry_delay=RETRY_DELAY_S):
+def upload_with_retry(context, file_path, meta=None, attempts=MAX_ATTEMPTS,
+                      retry_delay=RETRY_DELAY_S):
     """嘗試上傳並重試；elapsed_ms 為手機端從開始連線到讀完回應的端到端時間。"""
     path = str(file_path)
     last_error = ""
@@ -187,11 +254,12 @@ def upload_with_retry(context, file_path, attempts=MAX_ATTEMPTS, retry_delay=RET
         server = get_server_address(context)
         started = time.monotonic()
         try:
-            code = post_file(server, path)
+            code = post_file(server, path, meta)
             elapsed_ms = int(round((time.monotonic() - started) * 1000))
             if 200 <= code < 300:
-                _log(context, "upload OK name=%s size=%d attempt=%d server=%s elapsed_ms=%d"
-                     % (os.path.basename(path), os.path.getsize(path), attempt, server, elapsed_ms))
+                _log(context, "upload OK name=%s size=%d attempt=%d server=%s elapsed_ms=%d%s"
+                     % (os.path.basename(path), os.path.getsize(path), attempt, server,
+                        elapsed_ms, _metadata_log(meta)))
                 return
             last_error = "HTTP %d" % code
             _log(context, "upload failed name=%s attempt=%d/%d server=%s elapsed_ms=%d error=%s"
@@ -212,9 +280,9 @@ def upload_with_retry(context, file_path, attempts=MAX_ATTEMPTS, retry_delay=RET
 def _worker_loop():
     """背景上傳執行緒：依序處理佇列中的檔案。"""
     while True:
-        context, path = _upload_queue.get()
+        context, path, meta = _upload_queue.get()
         try:
-            upload_with_retry(context, path)
+            upload_with_retry(context, path, meta)
         except Exception as e:
             _log(context, "upload worker error name=%s error=%s"
                  % (os.path.basename(path), e))
@@ -232,8 +300,8 @@ def _ensure_worker():
             _worker_thread.start()
 
 
-def enqueue(context, file_path):
-    """將圖片排入背景上傳佇列；成功排入回傳 True。"""
+def enqueue(context, file_path, capture_time_ms=0, latitude="", longitude=""):
+    """將圖片與拍照時間/經緯度排入背景上傳佇列；成功排入回傳 True。"""
     try:
         path = str(file_path)
         if not os.path.isfile(path) or os.path.getsize(path) <= 0:
@@ -244,15 +312,16 @@ def enqueue(context, file_path):
         # JSON、耗時檔與暫存檔不上傳
         if lower.endswith((".json", ".timing", ".part")):
             return False
+        meta = _photo_meta(capture_time_ms, latitude, longitude)
         try:
             app_context = context.getApplicationContext()
         except Exception:
             app_context = context
-        _log(app_context, "upload queued name=%s size=%d server=%s"
+        _log(app_context, "upload queued name=%s size=%d server=%s%s"
              % (os.path.basename(path), os.path.getsize(path),
-                get_server_address(app_context)))
+                get_server_address(app_context), _metadata_log(meta)))
         _ensure_worker()
-        _upload_queue.put((app_context, path))
+        _upload_queue.put((app_context, path, meta))
         return True
     except Exception as e:
         _log(context, "upload enqueue failed: %s" % e)

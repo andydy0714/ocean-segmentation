@@ -1,8 +1,11 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- 自動拍照需要相機權限 -->
+    <!-- Camera2拍照需要相機權限 -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- 上傳照片 metadata 的經緯度：EXIF 無 GPS 時讀手機最近定位 -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <!-- 相機拍照（原廠相機 50MP UI 自動化）：所有檔案存取權用於管理/清理 DCIM/Camera -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <!-- MAVLink TCP server（電腦 pymavlink 透過 adb forward 連線） -->

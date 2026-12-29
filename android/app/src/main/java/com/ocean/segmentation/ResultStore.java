@@ -116,9 +116,14 @@ public class ResultStore {
         return (text == null || text.isEmpty()) ? null : text;
     }
 
-    // 清空指定資料夾內所有檔案（刪除全部用）
+    // 清空指定資料夾內所有檔案（刪除全部用；autoCapture=true 清 Camera2，false 清 seg）
     public static void clearDir(Context context, boolean autoCapture) {
         PyBridge.resultClearDir(context, autoCapture);
+    }
+
+    // 清空指定類型目錄（seg / prev / auto）
+    public static void clearKind(Context context, String kind) {
+        PyBridge.resultClearKind(context, kind);
     }
 
     // 同時刪除圖片、舊版同名 JSON 與耗時訊息檔

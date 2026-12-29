@@ -321,9 +321,10 @@ python ground_station\photo_upload_server.py --port 9000
   ```text
   [2026-12-29 10:00:00.123] [SERVER] Listening on http://0.0.0.0:8000/upload (upload_dir=..., max_bytes=536870912)
   [2026-12-29 10:00:05.456] [GET] /health from 10.223.0.150 -> 200 OK
-  [2026-12-29 10:00:10.001] [POST] /upload from 10.223.0.150 name=seg_20261229_100010_001.jpg size=123456 bytes
-  [2026-12-29 10:00:10.501] [UPLOAD OK] saved=seg_20261229_100010_001.jpg size=123456 bytes from=10.223.0.150 elapsed_ms=500
+  [2026-12-29 10:00:10.001] [POST] /upload from 10.223.0.150 name=seg_20261229_100010_001.jpg size=123456 bytes time=2026-12-29T11:12:44+08:00 lat=22.123456 lon=114.123456
+  [2026-12-29 10:00:10.501] [UPLOAD OK] saved=seg_20261229_100010_001.jpg size=123456 bytes from=10.223.0.150 elapsed_ms=500 time=2026-12-29T11:12:44+08:00 lat=22.123456 lon=114.123456
   ```
+- 拍照時間與經緯度由 App 放在 HTTP headers：`X-Photo-Time`（ISO 8601 含時區）、`X-Photo-Time-Ms`（epoch ms）、`X-Photo-Lat`、`X-Photo-Lon`。伺服器只先顯示在 log（暫定），沒有 header 時顯示 `time=- lat=- lon=-`。
   想把日誌同時存檔可在 PowerShell 用：
   ```powershell
   python ground_station\photo_upload_server.py 2>&1 | Tee-Object -FilePath ground_station\upload_server.log

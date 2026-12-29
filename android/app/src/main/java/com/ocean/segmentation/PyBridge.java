@@ -395,11 +395,19 @@ public final class PyBridge {
         }
     }
 
-    // 將檔案路徑交給 Python 背景上傳佇列。
+    // 將檔案路徑交給 Python 背景上傳佇列（不含拍攝 metadata）。
     public static boolean uploadEnqueue(Context context, String path) {
+        return uploadEnqueue(context, path, 0L, "", "");
+    }
+
+    // 將檔案路徑與拍攝時間/經緯度交給 Python 背景上傳佇列。
+    public static boolean uploadEnqueue(Context context, String path, long captureTimeMs,
+                                        String latitude, String longitude) {
         try {
             return module("ocean_app.upload")
-                    .callAttr("enqueue", context, path).toBoolean();
+                    .callAttr("enqueue", context, path, captureTimeMs,
+                            latitude == null ? "" : latitude,
+                            longitude == null ? "" : longitude).toBoolean();
         } catch (Exception e) {
             Log.e(TAG, "uploadEnqueue failed", e);
             return false;
@@ -669,9 +677,14 @@ public final class PyBridge {
         }
     }
 
-    // 清空指定結果目錄。
+    // 清空指定結果目錄（seg / auto）。
     public static void resultClearDir(Context context, boolean autoCapture) {
         resultCall("clear_dir", context, autoCapture);
+    }
+
+    // 清空指定結果目錄（seg / prev / auto）。
+    public static void resultClearKind(Context context, String kind) {
+        resultCall("clear_kind", context, kind);
     }
 
     // 刪除圖片與同名 JSON/timing。

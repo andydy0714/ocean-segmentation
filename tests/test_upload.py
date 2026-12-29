@@ -84,7 +84,7 @@ class UploadHttpHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         size = int(self.headers.get("Content-Length", "0"))
         body = self.rfile.read(size)
-        UploadHttpHandler.received.append((self.path, body))
+        UploadHttpHandler.received.append((self.path, body, dict(self.headers)))
         reply = b"OK\n"
         self.send_response(200)
         self.send_header("Content-Length", str(len(reply)))
@@ -146,10 +146,28 @@ class UploadTest(unittest.TestCase):
             os.unlink(path)
         self.assertEqual(code, 200)
         self.assertEqual(len(UploadHttpHandler.received), 1)
-        req_path, body = UploadHttpHandler.received[0]
+        req_path, body, _headers = UploadHttpHandler.received[0]
         self.assertTrue(req_path.startswith("/upload?name="))
         self.assertTrue(req_path.endswith(".jpg"))
         self.assertEqual(body, b"fake-jpeg-bytes")
+
+    def test_post_file_photo_metadata_headers(self):
+        server = "127.0.0.1:%d" % self.port
+        with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as f:
+            f.write(b"fake-jpeg")
+            path = f.name
+        meta = upload._photo_meta(1798514000000, "22.123456", "114.123456")
+        try:
+            code = upload.post_file(server, path, meta)
+        finally:
+            import os
+            os.unlink(path)
+        self.assertEqual(code, 200)
+        headers = UploadHttpHandler.received[0][2]
+        self.assertEqual(headers.get("X-Photo-Time-Ms"), "1798514000000")
+        self.assertIn("X-Photo-Time", headers)
+        self.assertEqual(headers.get("X-Photo-Lat"), "22.123456")
+        self.assertEqual(headers.get("X-Photo-Lon"), "114.123456")
 
     def test_health_ok_and_failure(self):
         result, elapsed = upload._test_connection_to_server("127.0.0.1:%d" % self.port)
