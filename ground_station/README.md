@@ -305,6 +305,18 @@ python ground_station\photo_upload_server.py --port 9000
 - 預設監聽 `0.0.0.0:8000`，可用 `--port` 修改；檔案存到 `ground_station/uploads/`（同名檔會自動加時間戳，先寫 `.part` 再原子改名）。
 - 健康檢查：`http://<IP:port>/health` 回傳 `OK`。
 - 單檔上限 `MAX_BYTES = 512MB`，可容納 50MP DNG/RAW；格式不限制（App 目前自動上傳的是辨識結果 JPEG）。
+- 伺服器會在主控台即時輸出帶時間戳的簡單日誌，直接看執行腳本的 PowerShell 視窗即可：
+  ```text
+  [2026-12-29 10:00:00.123] [SERVER] Listening on http://0.0.0.0:8000/upload (upload_dir=..., max_bytes=536870912)
+  [2026-12-29 10:00:05.456] [GET] /health from 10.223.0.150 -> 200 OK
+  [2026-12-29 10:00:10.001] [POST] /upload from 10.223.0.150 name=seg_20261229_100010_001.jpg size=123456 bytes
+  [2026-12-29 10:00:10.501] [UPLOAD OK] saved=seg_20261229_100010_001.jpg size=123456 bytes from=10.223.0.150 elapsed_ms=500
+  ```
+  想把日誌同時存檔可在 PowerShell 用：
+  ```powershell
+  python ground_station\photo_upload_server.py 2>&1 | Tee-Object -FilePath ground_station\upload_server.log
+  ```
+- `elapsed_ms` 是**電腦端接收計時**（進入 `do_POST` 到檔案寫完改名，不含 TCP 建立連線時間）；手機端 `capture_log.txt` 的 `elapsed_ms` 是從開始連線到讀完回應的端到端總時間，看「一張圖片上傳總共花多久」以手機端為準。
 - 若只在本機測試可用 `curl`：
   ```powershell
   curl -sS http://127.0.0.1:8000/health

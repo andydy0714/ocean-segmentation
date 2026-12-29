@@ -9,6 +9,7 @@ r"""最簡地面站照片接收伺服器：接收手機 HTTP POST 的圖片。
 import argparse
 import os
 import time
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -20,7 +21,17 @@ UPLOAD_DIR = Path(__file__).resolve().parent / "uploads"
 MAX_BYTES = 512 * 1024 * 1024
 
 
+def log(message):
+    """輸出帶時間戳的單行日誌到終端機（flush 讓執行中可立即看到）。"""
+    ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+    print("[%s] %s" % (ts, message), flush=True)
+
+
 class UploadHandler(BaseHTTPRequestHandler):
+    # 關閉 BaseHTTPRequestHandler 預設的簡短 stderr 日誌，統一由 log() 輸出
+    def log_message(self, fmt, *args):
+        pass
+
     # 回傳簡短文字回應
     def reply(self, code, text):
         data = text.encode("utf-8")
@@ -32,15 +43,21 @@ class UploadHandler(BaseHTTPRequestHandler):
 
     # 健康檢查：GET /health
     def do_GET(self):
-        if urlparse(self.path).path == "/health":
+        path = urlparse(self.path).path
+        if path == "/health":
+            log("[GET] /health from %s -> 200 OK" % self.client_address[0])
             self.reply(200, "OK\n")
         else:
+            log("[GET] %s from %s -> 404 Not Found" % (path, self.client_address[0]))
             self.reply(404, "Not Found\n")
 
     # 接收圖片：POST /upload?name=test.jpg，先寫 .part 再原子改名
     def do_POST(self):
+        started = time.monotonic()
         parsed = urlparse(self.path)
+        client = self.client_address[0]
         if parsed.path != "/upload":
+            log("[POST] %s from %s -> 404 Not Found" % (parsed.path, client))
             self.reply(404, "Not Found\n")
             return
         name = os.path.basename(parse_qs(parsed.query).get("name", ["photo.jpg"])[0])
@@ -51,8 +68,11 @@ class UploadHandler(BaseHTTPRequestHandler):
         except ValueError:
             size = 0
         if size <= 0 or size > MAX_BYTES:
+            log("[POST] /upload rejected from %s name=%s content_length=%d"
+                % (client, name, size))
             self.reply(413, "Invalid or too large Content-Length\n")
             return
+        log("[POST] /upload from %s name=%s size=%d bytes" % (client, name, size))
 
         UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
         dst = UPLOAD_DIR / name
@@ -69,9 +89,15 @@ class UploadHandler(BaseHTTPRequestHandler):
                     f.write(chunk)
                     remaining -= len(chunk)
             os.replace(part, dst)
-            print("收到 %s (%d bytes) 來自 %s" % (dst.name, size, self.client_address[0]), flush=True)
+            # 電腦端 elapsed_ms：從進入 do_POST 到檔案寫完改名（接收時間，不含 TCP 連線建立）
+            elapsed_ms = (time.monotonic() - started) * 1000.0
+            log("[UPLOAD OK] saved=%s size=%d bytes from=%s elapsed_ms=%.0f"
+                % (dst.name, size, client, elapsed_ms))
             self.reply(200, "OK %s %d\n" % (dst.name, size))
         except Exception as e:
+            elapsed_ms = (time.monotonic() - started) * 1000.0
+            log("[UPLOAD FAIL] name=%s from=%s elapsed_ms=%.0f error=%s"
+                % (name, client, elapsed_ms, e))
             try:
                 part.unlink()
             except Exception:
@@ -88,8 +114,15 @@ def main():
     if not (1 <= args.port <= 65535):
         parser.error("port 必須介於 1 到 65535")
     PORT = args.port
-    print("Listening on http://%s:%d/upload (儲存到 %s)" % (HOST, PORT, UPLOAD_DIR), flush=True)
-    ThreadingHTTPServer((HOST, PORT), UploadHandler).serve_forever()
+    log("[SERVER] Listening on http://%s:%d/upload (upload_dir=%s, max_bytes=%d)"
+        % (HOST, PORT, UPLOAD_DIR, MAX_BYTES))
+    server = ThreadingHTTPServer((HOST, PORT), UploadHandler)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        log("[SERVER] Stopping")
+    finally:
+        server.server_close()
 
 
 if __name__ == "__main__":

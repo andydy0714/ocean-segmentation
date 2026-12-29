@@ -327,6 +327,7 @@ adb install -r android\app\build\outputs\apk\debug\app-debug.apk
   python ground_station\photo_upload_server.py --port 9000
   ```
   健康檢查：`http://<IP:port>/health` 回傳 `OK`。
+- 伺服器日誌直接看執行腳本的 PowerShell 視窗（每行有時間戳，例如 `[GET] /health ... -> 200 OK`、`[UPLOAD OK] saved=... elapsed_ms=...`）；App 端日誌在 `Android/data/com.ocean.segmentation/files/capture_log.txt`，或用 `adb logcat -s OceanSegUpload` 查看（含 `upload OK ... elapsed_ms=...`、`health test ...`）。手機端 `elapsed_ms` 是端到端總上傳時間，伺服器端 `elapsed_ms` 是接收檔案時間。
 - 手機與電腦經 Doodle Labs radio 連線時：手機 USB Ethernet 靜態 IP `10.223.0.150/16`、gateway `10.223.0.1`，PC Ethernet `10.223.0.10/16`；手機需關閉 Wi-Fi/行動數據，Android 17 允許「區域網路」權限。App 上傳失敗會重試 3 次並記錄於 `capture_log.txt`（`upload OK` / `upload failed` / `upload GIVE UP`）。
 
 #### 停止

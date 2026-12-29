@@ -1,6 +1,8 @@
 package com.ocean.segmentation;
 
 import android.content.Context;
+import android.os.SystemClock;
+import android.util.Log;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -48,6 +50,12 @@ public final class PhotoUploadManager {
 
     // 工具類別建構子（禁止實例化）。
     private PhotoUploadManager() {
+    }
+
+    // 同時輸出到 logcat（OceanSegUpload）與 App 的 capture_log.txt，方便查看上傳日誌
+    private static void log(Context context, String message) {
+        SessionLog.log(context, message);
+        Log.i(TAG, message);
     }
 
     // 將輸入的伺服器位址正規化；空白代表恢復預設，格式錯誤回傳 null。
@@ -114,7 +122,7 @@ public final class PhotoUploadManager {
         }
         final Context appContext = context.getApplicationContext();
         final File uploadFile = file;
-        SessionLog.log(appContext, "upload queued name=" + uploadFile.getName()
+        log(appContext, "upload queued name=" + uploadFile.getName()
                 + " size=" + uploadFile.length()
                 + " server=" + getServerAddress(appContext));
         EXECUTOR.execute(new Runnable() {
@@ -128,31 +136,39 @@ public final class PhotoUploadManager {
     }
 
     // 嘗試上傳，失敗時等待後重試；全部失敗則記錄最後錯誤
+    // elapsed_ms 為手機端計時：從開始連線到讀完伺服器回應的端到端時間
     private static void uploadWithRetry(Context context, File file) {
         Exception lastError = null;
         for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
             if (!file.isFile()) {
-                SessionLog.log(context, "upload aborted: file missing name=" + file.getName());
+                log(context, "upload aborted: file missing name=" + file.getName());
                 return;
             }
             // 每次嘗試都重新讀取設定，修改伺服器位址後下一個請求立即套用
             String server = getServerAddress(context);
+            long startedAt = SystemClock.elapsedRealtime();
             try {
                 int code = postFile(context, server, file);
+                long elapsedMs = SystemClock.elapsedRealtime() - startedAt;
                 if (code >= 200 && code < 300) {
-                    SessionLog.log(context, "upload OK name=" + file.getName()
+                    log(context, "upload OK name=" + file.getName()
                             + " size=" + file.length() + " attempt=" + attempt
-                            + " server=" + server);
+                            + " server=" + server + " elapsed_ms=" + elapsedMs);
                     return;
                 }
                 lastError = new IOException("HTTP " + code);
+                log(context, "upload failed name=" + file.getName()
+                        + " attempt=" + attempt + "/" + MAX_ATTEMPTS
+                        + " server=" + server + " elapsed_ms=" + elapsedMs
+                        + " error=" + lastError.getMessage());
             } catch (Exception e) {
                 lastError = e;
+                long elapsedMs = SystemClock.elapsedRealtime() - startedAt;
+                log(context, "upload failed name=" + file.getName()
+                        + " attempt=" + attempt + "/" + MAX_ATTEMPTS
+                        + " server=" + server + " elapsed_ms=" + elapsedMs
+                        + " error=" + e.getMessage());
             }
-            SessionLog.log(context, "upload failed name=" + file.getName()
-                    + " attempt=" + attempt + "/" + MAX_ATTEMPTS
-                    + " server=" + server
-                    + " error=" + (lastError != null ? lastError.getMessage() : "?"));
             if (attempt < MAX_ATTEMPTS) {
                 try {
                     Thread.sleep(RETRY_DELAY_MS);
@@ -162,7 +178,7 @@ public final class PhotoUploadManager {
                 }
             }
         }
-        SessionLog.log(context, "upload GIVE UP name=" + file.getName()
+        log(context, "upload GIVE UP name=" + file.getName()
                 + " error=" + (lastError != null ? lastError.getMessage() : "?"));
     }
 
@@ -214,6 +230,7 @@ public final class PhotoUploadManager {
         String server = getServerAddress(context);
         String healthUrl = getBaseUrl(server) + "/health";
         HttpURLConnection conn = null;
+        long startedAt = SystemClock.elapsedRealtime();
         try {
             URL url = new URL(healthUrl);
             conn = (HttpURLConnection) url.openConnection();
@@ -237,20 +254,24 @@ public final class PhotoUploadManager {
                     body = out.toString("UTF-8").trim();
                 }
             }
+            long elapsedMs = SystemClock.elapsedRealtime() - startedAt;
             String result;
             if (code >= 200 && code < 300) {
-                result = "連線正常（HTTP " + code + "）：" + healthUrl
+                result = "連線正常（HTTP " + code + "，" + elapsedMs + "ms）：" + healthUrl
                         + (body.isEmpty() ? "" : " 回應 " + body);
             } else {
                 result = "伺服器回應異常（HTTP " + code + "）：" + healthUrl;
             }
-            SessionLog.log(context, "health test server=" + server + " result=" + result);
+            log(context, "health test server=" + server + " elapsed_ms=" + elapsedMs
+                    + " result=" + result);
             return result;
         } catch (Exception e) {
+            long elapsedMs = SystemClock.elapsedRealtime() - startedAt;
             String msg = e.getMessage();
             if (msg == null || msg.isEmpty()) msg = e.getClass().getSimpleName();
             String result = "連線失敗：" + healthUrl + "（" + msg + "）";
-            SessionLog.log(context, "health test server=" + server + " failed: " + msg);
+            log(context, "health test server=" + server + " elapsed_ms=" + elapsedMs
+                    + " failed: " + msg);
             return result;
         } finally {
             if (conn != null) {
