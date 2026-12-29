@@ -154,7 +154,7 @@ public class ModelSettingsActivity extends Activity {
         edit.setFilters(new InputFilter[]{new InputFilter.LengthFilter(8)});
         edit.setTextSize(16);
         edit.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        edit.setPadding(8, 8, 8, 8);
+        // 不覆寫 EditText 預設 padding，讓數字維持在底線上方（與 IP/port 輸入欄一致）
         int widthPx = Math.round(110 * getResources().getDisplayMetrics().density);
         row.addView(edit, new LinearLayout.LayoutParams(
                 widthPx, ViewGroup.LayoutParams.WRAP_CONTENT));
