@@ -107,8 +107,9 @@ public final class StockPhotoRecognizer {
             gateBitmap.recycle();
             gateBitmap = null;
             long t1 = SystemClock.elapsedRealtime();
+            float gateThreshold = RecognitionPipeline.getGateOceanThreshold(context);
 
-            if (objectProb >= 0f && objectProb < RecognitionPipeline.GATE_OCEAN_THRESHOLD) {
+            if (objectProb >= 0f && objectProb < gateThreshold) {
                 String timing = "耗時:篩選共" + (t1 - t0) + "ms(解碼" + (tGateDecode - t0)
                         + "+分類" + (t1 - tGateDecode) + "),全部" + (t1 - t0) + "ms,0個物件";
                 Bitmap preview = isDng

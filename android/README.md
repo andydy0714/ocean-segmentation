@@ -75,8 +75,9 @@ android/
 │     │  ├─ OverlayRenderer.java           旋轉框/類別標籤繪製與物件數解析
 │     │  ├─ RecognitionPipeline.java        三個辨識入口共用的儲存/清 JSON/自動上傳流程
 │     │  ├─ StockPhotoRecognizer.java      原廠相機新照片的背景辨識流程
-│     │  ├─ DngPreviewExtractor.java       DNG/TIFF 內嵌 JPEG 預覽擷取（供 DNG 辨識）
+│     │  ├─ DngPreviewExtractor.java       DNG 預覽擷取 Java 薄 facade（TIFF 解析在 ocean_app/dng_preview.py）
 │     │  ├─ PhotoUploadManager.java        上傳 Java 薄 facade（實際 HTTP 實作見 ocean_app/upload.py）
+│     │  ├─ ModelSettingsActivity.java     模型設定：分類器門檻與五類別 OBB 門檻
 │     │  ├─ OceanApp.java                  Application 啟動 Python runtime、前後台回呼
 │     │  ├─ SettingsActivity.java          設定首頁
 │     │  ├─ AutoRecognizeSettingsActivity.java 自動辨識設定
@@ -86,8 +87,8 @@ android/
 │     │  ├─ ViewerActivity.java            圖片檢視
 │     │  ├─ ImagePagerAdapter.java         主頁/Viewer 圖片分頁
 │     │  ├─ ZoomImageView.java             縮放/拖曳/雙擊
-│     │  ├─ ResultStore.java               結果/預覽/原圖檔案儲存與容量裁切
-│     │  ├─ AppPreferences.java            Java-only 設定（自動辨識/自動上傳/Camera2 自動拍照）
+│     │  ├─ ResultStore.java               結果儲存 Java 薄 facade（檔名/清理/裁切在 ocean_app/result_store.py）
+│     │  ├─ AppPreferences.java            設定 Java 薄 facade（實際讀寫在 ocean_app/settings.py）
 │     │  ├─ ProModeController.java         原廠相機專業模式切換狀態機
 │     │  ├─ AutoCaptureManager.java        Camera2 背景自動拍照
 │     │  ├─ CaptureAccessibilityService.java 原廠相機自動化與飛控整合核心
@@ -118,7 +119,9 @@ android/
 │        ├─ flight_controller.py    飛控狀態機（可注入 clock/settings/logger）
 │        ├─ storage.py              容量管理、DNG 尺寸解析、EXIF 正規化（單一來源）
 │        ├─ upload.py               辨識結果自動上傳（HTTP POST/GET、佇列重試、位址驗證與日誌）
-│        ├─ settings.py             SharedPreferences 名稱/鍵值與讀寫（單一來源）
+│        ├─ dng_preview.py           DNG/TIFF IFD/SubIFD 預覽 JPEG 位置與方向解析
+│        ├─ result_store.py          結果檔名規則、列表、容量裁切、舊 JSON 清理、timing 讀寫
+│        ├─ settings.py             兩個 SharedPreferences（含模型門檻）讀寫、預設值與驗證（單一來源）
 │        └─ log.py                  SessionLog/logcat 共用日誌
 ├─ build.gradle.kts
 ├─ settings.gradle.kts
@@ -332,9 +335,17 @@ android/
 - 狀態列：顯示目前圖片耗時/物件數或操作提示。
 
 ### 設定儲存分層
-- **Python `settings.py`**：原廠相機拍照設定與飛控設定（`auto_capture_50mp_prefs`：interval、延遲、running、stopped_by_user、capture_count、last_error、captured_files、fc_tcp_host/port、fc_serial_baud 等）；Java 透過 `SettingsGateway` 存取。
-- **Java `AppPreferences.java`**：自動辨識、自動上傳與 Camera2 自動拍照設定（`ocean_seg_prefs`：auto_recognize、auto_save、auto_upload、upload_server、auto_capture_save、capture_interval_sec、capture_width/height、capture_shutter_ns）。
-- **`ResultStore.java`**：只負責 `seg_image`、`prev_image`、`auto_capture_image` 檔案 I/O 與容量裁切；不再寫入 JSON（只保留結果 JPEG 與 `.timing`）。
+- **Python `settings.py`（單一來源）**：同時管理兩個 SharedPreferences：
+  - `auto_capture_50mp_prefs`：原廠相機拍照與飛控設定（interval、延遲、running、stopped_by_user、capture_count、last_error、captured_files、fc_tcp_host/port、fc_serial_baud 等），Java 透過 `SettingsGateway` 存取。
+  - `ocean_seg_prefs`：auto_recognize、auto_save、auto_upload、upload_server、auto_capture_save、capture_interval_sec、capture_width/height、capture_shutter_ns、gate_threshold、class_threshold_fish/boat/bird/net/other；`AppPreferences.java` 只是呼叫 `PyBridge` 的薄 facade。
+- **`ResultStore.java`**：只保留 Bitmap JPEG 寫檔薄 facade；目錄遷移、檔名規則、列表排序、舊 JSON 清理、timing 讀寫與容量裁切在 Python `ocean_app/result_store.py`。
+- **`DngPreviewExtractor.java`**：只依 Python `ocean_app/dng_preview.py` 回傳的 offset/length 讀出 JPEG bytes；IFD/SubIFD 解析在 Python。
+
+### 設定 → 模型設定（第一個）
+- 分類模型門檻：純海分類器 `ocean_gate_224` 的「有物件」機率門檻，預設 `0.01`；低於此值視為純海、跳過完整推論。
+- 辨識模型門檻：YOLO OBB 五類別置信度門檻（fish/boat/bird/other 預設 `0.5`、net 預設 `0.35`），由 JNI `nativeSetClassThresholds` 動態套用。
+- 輸入範圍 0～1；非數字、超出範圍或空值不接受並恢復上一個已儲存值；有效輸入失焦／Done 或離開頁面時存入 Python `settings.py`。
+- Java 端 `AppPreferences` 與 `OceanDetector` 啟動/設定變更時讀取 Python 設定並套用門檻。
 
 ### 設定 → 自動辨識設定
 - 自動辨識：開啟/關閉（關閉時三個入口都只存原圖預覽，不跑模型；相機拍照也只保存原圖）。

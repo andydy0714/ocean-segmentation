@@ -25,6 +25,10 @@ class FakeEditor:
         self.prefs.data[key] = int(value)
         return self
 
+    def putFloat(self, key, value):
+        self.prefs.data[key] = float(value)
+        return self
+
     def putBoolean(self, key, value):
         self.prefs.data[key] = bool(value)
         return self
@@ -54,6 +58,9 @@ class FakePrefs:
         return self.data.get(key, default)
 
     def getInt(self, key, default):
+        return self.data.get(key, default)
+
+    def getFloat(self, key, default):
         return self.data.get(key, default)
 
     def getBoolean(self, key, default):
@@ -109,6 +116,57 @@ class SettingsTest(unittest.TestCase):
     def test_captured_files_roundtrip(self):
         settings.set_captured_files(self.ctx, ["/a.dng", "/b.dng"])
         self.assertEqual(settings.get_captured_files(self.ctx), ["/a.dng", "/b.dng"])
+
+    def test_ocean_prefs_defaults_and_roundtrip(self):
+        self.assertTrue(settings.is_auto_recognize(self.ctx))
+        self.assertTrue(settings.is_auto_save(self.ctx))
+        self.assertFalse(settings.is_auto_upload(self.ctx))
+        self.assertEqual(settings.get_upload_server(self.ctx), "10.223.0.10:8000")
+        self.assertTrue(settings.is_auto_capture_save(self.ctx))
+        self.assertEqual(settings.get_capture_interval(self.ctx), 5)
+        self.assertEqual(settings.get_capture_width(self.ctx), 0)
+        self.assertEqual(settings.get_capture_height(self.ctx), 0)
+        self.assertEqual(settings.get_capture_shutter_ns(self.ctx), 500000)
+        settings.set_auto_recognize(self.ctx, False)
+        settings.set_auto_save(self.ctx, False)
+        settings.set_auto_upload(self.ctx, True)
+        settings.set_upload_server(self.ctx, "192.168.1.2:9000")
+        settings.set_auto_capture_save(self.ctx, False)
+        settings.set_capture_interval(self.ctx, 2)
+        settings.set_capture_size(self.ctx, 4000, 3000)
+        settings.set_capture_shutter_ns(self.ctx, 125000)
+        self.assertFalse(settings.is_auto_recognize(self.ctx))
+        self.assertFalse(settings.is_auto_save(self.ctx))
+        self.assertTrue(settings.is_auto_upload(self.ctx))
+        self.assertEqual(settings.get_upload_server(self.ctx), "192.168.1.2:9000")
+        self.assertFalse(settings.is_auto_capture_save(self.ctx))
+        self.assertEqual(settings.get_capture_interval(self.ctx), 2)
+        self.assertEqual(settings.get_capture_width(self.ctx), 4000)
+        self.assertEqual(settings.get_capture_height(self.ctx), 3000)
+        self.assertEqual(settings.get_capture_shutter_ns(self.ctx), 125000)
+
+    def test_model_threshold_defaults_and_validation(self):
+        self.assertAlmostEqual(settings.get_gate_threshold(self.ctx), 0.01)
+        self.assertEqual(settings.get_gate_threshold_text(self.ctx), "0.01")
+        self.assertEqual(settings.get_class_thresholds(self.ctx), [0.5, 0.5, 0.5, 0.35, 0.5])
+        self.assertEqual(settings.get_class_threshold_text(self.ctx, "net"), "0.35")
+        # 合法值可儲存並格式化
+        self.assertEqual(settings.set_gate_threshold_text(self.ctx, "0.0200"), "0.02")
+        self.assertAlmostEqual(settings.get_gate_threshold(self.ctx), 0.02)
+        self.assertEqual(settings.set_class_threshold_text(self.ctx, "fish", "0.65"), "0.65")
+        self.assertAlmostEqual(settings.get_class_threshold(self.ctx, "fish"), 0.65)
+        self.assertEqual(settings.set_gate_threshold_text(self.ctx, "0"), "0")
+        self.assertEqual(settings.set_gate_threshold_text(self.ctx, "1"), "1")
+        # 無效/超範圍不可覆蓋原值
+        settings.set_gate_threshold_text(self.ctx, "0.02")
+        for bad in ("-0.1", "1.01", "abc", "", "nan", "inf"):
+            self.assertEqual(settings.set_gate_threshold_text(self.ctx, bad), "")
+            self.assertAlmostEqual(settings.get_gate_threshold(self.ctx), 0.02)
+        old_net = settings.get_class_threshold(self.ctx, "net")
+        for bad in ("-1", "2", "x", ""):
+            self.assertEqual(settings.set_class_threshold_text(self.ctx, "net", bad), "")
+            self.assertAlmostEqual(settings.get_class_threshold(self.ctx, "net"), old_net)
+        self.assertEqual(settings.set_class_threshold_text(self.ctx, "unknown", "0.5"), "")
 
 
 if __name__ == "__main__":

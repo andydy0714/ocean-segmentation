@@ -43,8 +43,6 @@ import java.util.List;
 
 public class MainActivity extends Activity {
 
-    // 分類器輸出的「有物件」機率低於此值就視為純海（共用 RecognitionPipeline 常數）
-    private static final float GATE_OCEAN_THRESHOLD = RecognitionPipeline.GATE_OCEAN_THRESHOLD;
     private static final int REQ_CAMERA = 2;
     private static final int REQ_LOCAL_NETWORK = 3;
 
@@ -263,7 +261,7 @@ public class MainActivity extends Activity {
         setContentView(root);
         UiUtil.applySystemBarPadding(root, 24);
 
-        boolean ok = OceanDetector.init(getAssets());
+        boolean ok = OceanDetector.init(this);
         status.setText(ok ? "模型已載入" : "模型載入失敗");
         hintText.setText(ok ? "預覽區可雙指縮放，左右滑動可切換歷史結果" : "模型載入失敗");
 
@@ -659,7 +657,8 @@ public class MainActivity extends Activity {
                     + (tGateDecode - tExif) + "ms classify=" + (t1 - tGateDecode)
                     + "ms p=" + objectProb);
 
-            if (objectProb >= 0f && objectProb < GATE_OCEAN_THRESHOLD) {
+            float gateThreshold = RecognitionPipeline.getGateOceanThreshold(this);
+            if (objectProb >= 0f && objectProb < gateThreshold) {
                 String timing = "耗時:篩選共" + (t1 - t0) + "ms(解碼" + (tGateDecode - t0)
                         + "+分類" + (t1 - tGateDecode) + "),全部" + (t1 - t0) + "ms,0個物件";
                 status.setText(timing);
@@ -844,7 +843,8 @@ public class MainActivity extends Activity {
             long tGateDecode = SystemClock.elapsedRealtime();
             float objectProb = OceanDetector.gate(gateBitmap);
             long t1 = SystemClock.elapsedRealtime();
-            if (objectProb >= 0f && objectProb < GATE_OCEAN_THRESHOLD) {
+            float gateThreshold = RecognitionPipeline.getGateOceanThreshold(this);
+            if (objectProb >= 0f && objectProb < gateThreshold) {
                 String timing = "耗時:篩選共" + (t1 - t0) + "ms(解碼" + (tGateDecode - t0)
                         + "+分類" + (t1 - tGateDecode) + "),全部" + (t1 - t0) + "ms,0個物件";
                 status.setText(timing);

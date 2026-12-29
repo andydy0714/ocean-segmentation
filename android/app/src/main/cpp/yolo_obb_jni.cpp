@@ -41,11 +41,13 @@ static ncnn::Net g_full;
 static const int GATE_SIZE = 224;   // 純海分類器輸入尺寸 MobileNetV3-Small
 static const int FULL_SIZE = 1280;  // OBB 完整推論輸入尺寸
 static const int NUM_CLASSES = 5;
-static const float GATE_OCEAN_THRESHOLD = 0.01f;  // 有物件機率低於此值視為純海
+static const float GATE_OCEAN_THRESHOLD = 0.01f;  // 保留常數（實際門檻由 Java/Python 設定決定）
 
 static const char* CLASS_NAMES[NUM_CLASSES] = {"fish", "boat", "bird", "net", "other"};
-// 類別門檻（net 維持 0.35）
-static const float CLASS_THRESHOLDS[NUM_CLASSES] = {0.5f, 0.5f, 0.5f, 0.35f, 0.5f};
+// OBB 類別門檻（預設 fish/boat/bird/other=0.5, net=0.35）
+// 可透過 JNI nativeSetClassThresholds 由 App 設定頁動態更新
+static const float DEFAULT_CLASS_THRESHOLDS[NUM_CLASSES] = {0.5f, 0.5f, 0.5f, 0.35f, 0.5f};
+static float g_class_thresholds[NUM_CLASSES] = {0.5f, 0.5f, 0.5f, 0.35f, 0.5f};
 
 struct Letterbox {
     float scale;
@@ -309,6 +311,26 @@ Java_com_ocean_segmentation_OceanDetector_nativeInit(
     return JNI_TRUE;
 }
 
+// 動態設定 OBB 五類別門檻（長度需為 5，數值需在 0~1；無效整組忽略）
+extern "C" JNIEXPORT void JNICALL
+Java_com_ocean_segmentation_OceanDetector_nativeSetClassThresholds(
+        JNIEnv* env, jclass clazz, jfloatArray thresholds) {
+    if (thresholds == nullptr) return;
+    if (env->GetArrayLength(thresholds) != NUM_CLASSES) return;
+    jfloat values[NUM_CLASSES];
+    env->GetFloatArrayRegion(thresholds, 0, NUM_CLASSES, values);
+    for (int i = 0; i < NUM_CLASSES; ++i) {
+        float v = values[i];
+        if (!(v >= 0.0f && v <= 1.0f)) return;
+    }
+    for (int i = 0; i < NUM_CLASSES; ++i) {
+        g_class_thresholds[i] = values[i];
+    }
+    LOGI("class thresholds updated: %.3f %.3f %.3f %.3f %.3f",
+         g_class_thresholds[0], g_class_thresholds[1], g_class_thresholds[2],
+         g_class_thresholds[3], g_class_thresholds[4]);
+}
+
 // 純海分類器：回傳「有物件」的機率（0~1）；失敗回傳 -1
 extern "C" JNIEXPORT jfloat JNICALL
 Java_com_ocean_segmentation_OceanDetector_nativeGate(
@@ -457,7 +479,7 @@ Java_com_ocean_segmentation_OceanDetector_nativeDetect(
                 best_cls = c;
             }
         }
-        if (best_score < CLASS_THRESHOLDS[best_cls]) continue;
+        if (best_score < g_class_thresholds[best_cls]) continue;
 
         // 取出中心點、寬高與角度，換算旋轉框四個頂點（模型輸入座標）
         float cx = out_get(out, 0, i);

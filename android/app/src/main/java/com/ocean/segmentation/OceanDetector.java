@@ -1,5 +1,6 @@
 package com.ocean.segmentation;
 
+import android.content.Context;
 import android.content.res.AssetManager;
 import android.graphics.Bitmap;
 
@@ -19,8 +20,14 @@ public final class OceanDetector {
 
     private static native String nativeDetect(Bitmap bitmap);
 
+    // 動態設定五類別 OBB 門檻（fish/boat/bird/net/other）
+    private static native void nativeSetClassThresholds(float[] thresholds);
+
     // 避免 MainActivity 與背景 CaptureAccessibilityService 重複載入模型
     private static volatile boolean initialized = false;
+    // 預設 OBB 類別門檻（須與 ocean_app/settings.py 預設一致）
+    private static final float[] DEFAULT_CLASS_THRESHOLDS =
+            {0.5f, 0.5f, 0.5f, 0.35f, 0.5f};
 
     // 工具類別建構子（禁止實例化）。
     private OceanDetector() {
@@ -32,6 +39,33 @@ public final class OceanDetector {
         boolean ok = nativeInit(mgr);
         initialized = ok;
         return ok;
+    }
+
+    // 初始化模型並套用 Python 設定中的 OBB 類別門檻。
+    public static synchronized boolean init(Context context) {
+        if (context == null) return false;
+        boolean ok = init(context.getAssets());
+        if (ok) {
+            applyClassThresholds(AppPreferences.getClassThresholds(context));
+        }
+        return ok;
+    }
+
+    // 重新讀取目前設定並套用 OBB 類別門檻（設定頁修改後立即呼叫）。
+    public static synchronized void refreshClassThresholds(Context context) {
+        if (context == null) return;
+        applyClassThresholds(AppPreferences.getClassThresholds(context));
+    }
+
+    // 套用五類別門檻；長度或數值範圍不合法時忽略。
+    public static synchronized void applyClassThresholds(float[] thresholds) {
+        if (thresholds == null || thresholds.length != DEFAULT_CLASS_THRESHOLDS.length) {
+            return;
+        }
+        for (float v : thresholds) {
+            if (Float.isNaN(v) || v < 0f || v > 1f) return;
+        }
+        nativeSetClassThresholds(thresholds);
     }
 
     // 檢查模型是否已成功初始化。

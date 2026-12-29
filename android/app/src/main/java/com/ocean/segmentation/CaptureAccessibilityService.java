@@ -720,7 +720,7 @@ public class CaptureAccessibilityService extends AccessibilityService {
                 public void run() {
                     try {
                         if (AppPreferences.isAutoRecognize(appContext)
-                                && !OceanDetector.init(appContext.getAssets())) {
+                                && !OceanDetector.init(appContext)) {
                             SessionLog.log(appContext,
                                     "stock recognition skipped: model init failed");
                             return;

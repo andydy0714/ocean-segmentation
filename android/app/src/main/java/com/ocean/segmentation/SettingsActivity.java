@@ -9,7 +9,7 @@ import android.view.ViewGroup;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-/** 設定頁面：進入「自動辨識設定」與「自動拍照設定」子頁面。 */
+/** 設定頁面：模型設定、自動辨識設定、自動拍照設定與相機拍照設定入口。 */
 public class SettingsActivity extends Activity {
 
     // 建立設定首頁，列出自動辨識、自動拍照與相機拍照設定入口。
@@ -41,6 +41,14 @@ public class SettingsActivity extends Activity {
         View divider = new View(this);
         divider.setBackgroundColor(0xFFE0E0E0);
         root.addView(divider, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 2));
+
+        // 模型設定（第一個）：分類模型門檻與辨識模型五類別門檻
+        root.addView(makeSettingRow("模型設定", ModelSettingsActivity.class));
+
+        View dividerModel = new View(this);
+        dividerModel.setBackgroundColor(0xFFE0E0E0);
+        root.addView(dividerModel, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 2));
 
         // 自動辨識設定（上）

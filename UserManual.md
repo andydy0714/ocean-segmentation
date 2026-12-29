@@ -257,8 +257,8 @@ adb install -r android\app\build\outputs\apk\debug\app-debug.apk
 
 ### 推論流程（App 內）
 1. 解碼小圖（長邊約 224）→ 分類器算出「有物件」機率。
-2. 機率 < 0.01 → 視為純海，直接顯示 0 個物件，不跑 OBB。
-3. 機率 ≥ 0.01 → 以長邊 1920 解碼（50MP 8160×6120 → `inSampleSize=4` → **2040×1530**）跑 YOLO-OBB、畫旋轉框。模型輸入仍固定 letterbox 到 1280×1280，模型本身不變。
+2. 機率低於「設定 → 模型設定 → 分類模型門檻」（預設 0.01）→ 視為純海，直接顯示 0 個物件，不跑 OBB。
+3. 機率 ≥ 分類模型門檻 → 以長邊 1920 解碼（50MP 8160×6120 → `inSampleSize=4` → **2040×1530**）跑 YOLO-OBB、畫旋轉框；各類別再套用「辨識模型門檻」（預設 fish/boat/bird/other=0.5、net=0.35）。模型輸入仍固定 letterbox 到 1280×1280，模型本身不變。
 4. 畫框完成後 JSON 不保存並清除舊檔，只保留結果 JPEG 與 `.timing`。若開啟「啟用自動上傳」，新結果圖會自動嘗試上傳到地面站。
 
 ### 第一次使用要手動開啟的權限
@@ -338,8 +338,12 @@ adb install -r android\app\build\outputs\apk\debug\app-debug.apk
 - 從最近工作划掉 App：只停止拍照，不關閉服務與 MAVLink，之後仍可待命接收飛控/地面站命令。
 
 ### 設定頁
-> 儲存位置：自動辨識、自動上傳與 Camera2 自動拍照設定存在 Java `AppPreferences`（`ocean_seg_prefs`）；原廠相機拍照/飛控設定由 Python `settings.py` 管理（`auto_capture_50mp_prefs`）；`ResultStore` 只負責圖片/`.timing` 檔案，畫框後不保存 JSON。
-- **自動辨識設定**：自動辨識開關、自動辨識儲存開關、啟用自動上傳開關。
+> 儲存位置：兩個 SharedPreferences（`ocean_seg_prefs` 與 `auto_capture_50mp_prefs`）統一由 Python `settings.py` 讀寫與驗證；Java `AppPreferences` 只是薄 facade；結果檔名／清理／容量裁切由 Python `result_store.py` 管理，Java `ResultStore` 只保留 Bitmap JPEG 寫檔；畫框後不保存 JSON。
+- **模型設定（第一個）**：
+  - 分類模型門檻：純海分類器機率門檻（預設 0.01，範圍 0～1）。
+  - 辨識模型門檻：魚 0.5、船 0.5、鳥 0.5、漁網 0.35、其他 0.5（範圍 0～1）。
+  - 輸入超出範圍／格式錯誤不接受並恢復原本儲存值；有效輸入失焦、按 Done 或離開頁面時儲存並立即套用。
+- **自動辨識設定**：自動辨識開關、自動辨識儲存開關、啟用自動上傳開關、上傳伺服器 IP/port。
 - **自動拍照設定**：Camera2 自動拍照的儲存/間隔/畫素/快門。
 - **相機拍照設定**：
   - 拍照間隔：1/2/3/5/10/30/60 秒

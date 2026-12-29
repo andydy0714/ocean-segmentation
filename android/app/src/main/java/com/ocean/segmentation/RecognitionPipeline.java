@@ -25,8 +25,13 @@ public final class RecognitionPipeline {
     // 篩選分類器與預覽解碼長邊（沿用既有行為）
     public static final int GATE_DECODE_TARGET = 224;
     public static final int PREVIEW_DECODE_TARGET = 1600;
-    // 分類器輸出的「有物件」機率低於此值就視為純海
-    public static final float GATE_OCEAN_THRESHOLD = 0.01f;
+    // 分類器「有物件」機率預設門檻（可由設定 → 模型設定調整並存在 Python 設定）
+    public static final float DEFAULT_GATE_OCEAN_THRESHOLD = 0.01f;
+
+    // 讀取目前設定的純海分類器門檻（委派 Python ocean_app.settings）。
+    public static float getGateOceanThreshold(Context context) {
+        return AppPreferences.getGateThreshold(context);
+    }
 
     // 一次儲存/上傳的結果資訊
     public static final class SaveOutcome {

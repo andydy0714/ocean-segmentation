@@ -5,8 +5,34 @@
 """
 
 import json
+import math
 
 PREFS_NAME = "auto_capture_50mp_prefs"
+# App 端 Java UI 共用設定（原 AppPreferences；現統一由本模組讀寫）
+OCEAN_PREFS_NAME = "ocean_seg_prefs"
+KEY_AUTO_RECOGNIZE = "auto_recognize"
+KEY_AUTO_SAVE = "auto_save"
+KEY_AUTO_UPLOAD = "auto_upload"
+KEY_UPLOAD_SERVER = "upload_server"
+KEY_AUTO_CAPTURE_SAVE = "auto_capture_save"
+KEY_CAPTURE_INTERVAL_SEC = "capture_interval_sec"
+KEY_CAPTURE_WIDTH = "capture_width"
+KEY_CAPTURE_HEIGHT = "capture_height"
+KEY_CAPTURE_SHUTTER_NS = "capture_shutter_ns"
+KEY_GATE_THRESHOLD = "gate_threshold"
+CLASS_THRESHOLD_KEY_PREFIX = "class_threshold_"
+DEFAULT_UPLOAD_SERVER = "10.223.0.10:8000"
+DEFAULT_CAPTURE_INTERVAL_SEC = 5
+DEFAULT_CAPTURE_SHUTTER_NS = 500000
+DEFAULT_GATE_THRESHOLD = 0.01
+MODEL_CLASS_NAMES = ("fish", "boat", "bird", "net", "other")
+DEFAULT_CLASS_THRESHOLDS = {
+    "fish": 0.5,
+    "boat": 0.5,
+    "bird": 0.5,
+    "net": 0.35,
+    "other": 0.5,
+}
 KEY_INTERVAL_MS = "interval_ms"
 KEY_USER_ROTATION = "user_rotation"
 KEY_RUNNING = "running"
@@ -196,3 +222,256 @@ def set_captured_files(context, files):
         _prefs(context).edit().putString(KEY_CAPTURED_FILES_PY, payload).apply()
     except Exception:
         pass
+
+
+# ---------- ocean_seg_prefs：App 自動辨識 / 上傳 / Camera2 設定（原 AppPreferences） ----------
+
+def _ocean_prefs(context):
+    """取得與 Android UI 共用的 ocean_seg_prefs。"""
+    return context.getSharedPreferences(OCEAN_PREFS_NAME, 0)
+
+
+def _ocean_get_bool(context, key, default):
+    """讀取 ocean_seg_prefs boolean，失敗回傳預設值。"""
+    try:
+        return bool(_ocean_prefs(context).getBoolean(key, bool(default)))
+    except Exception:
+        return bool(default)
+
+
+def _ocean_set_bool(context, key, value):
+    """寫入 ocean_seg_prefs boolean。"""
+    try:
+        _ocean_prefs(context).edit().putBoolean(key, bool(value)).apply()
+    except Exception:
+        pass
+
+
+def _ocean_get_int(context, key, default):
+    """讀取 ocean_seg_prefs int，失敗回傳預設值。"""
+    try:
+        return int(_ocean_prefs(context).getInt(key, int(default)))
+    except Exception:
+        return int(default)
+
+
+def _ocean_set_int(context, key, value):
+    """寫入 ocean_seg_prefs int。"""
+    try:
+        _ocean_prefs(context).edit().putInt(key, int(value)).apply()
+    except Exception:
+        pass
+
+
+def _ocean_get_long(context, key, default):
+    """讀取 ocean_seg_prefs long，失敗回傳預設值。"""
+    try:
+        return int(_ocean_prefs(context).getLong(key, int(default)))
+    except Exception:
+        return int(default)
+
+
+def _ocean_set_long(context, key, value):
+    """寫入 ocean_seg_prefs long。"""
+    try:
+        _ocean_prefs(context).edit().putLong(key, int(value)).apply()
+    except Exception:
+        pass
+
+
+def _ocean_get_string(context, key, default):
+    """讀取 ocean_seg_prefs 字串，失敗回傳預設值。"""
+    try:
+        value = _ocean_prefs(context).getString(key, default)
+        return default if value is None else str(value)
+    except Exception:
+        return default
+
+
+def _ocean_set_string(context, key, value):
+    """寫入 ocean_seg_prefs 字串。"""
+    try:
+        _ocean_prefs(context).edit().putString(key, str(value)).apply()
+    except Exception:
+        pass
+
+
+def is_auto_recognize(context):
+    """自動辨識開關（預設開啟）。"""
+    return _ocean_get_bool(context, KEY_AUTO_RECOGNIZE, True)
+
+
+def set_auto_recognize(context, enabled):
+    """儲存自動辨識開關。"""
+    _ocean_set_bool(context, KEY_AUTO_RECOGNIZE, enabled)
+
+
+def is_auto_save(context):
+    """自動儲存辨識結果開關（預設開啟）。"""
+    return _ocean_get_bool(context, KEY_AUTO_SAVE, True)
+
+
+def set_auto_save(context, enabled):
+    """儲存自動儲存開關。"""
+    _ocean_set_bool(context, KEY_AUTO_SAVE, enabled)
+
+
+def is_auto_upload(context):
+    """自動上傳開關（預設關閉）。"""
+    return _ocean_get_bool(context, KEY_AUTO_UPLOAD, False)
+
+
+def set_auto_upload(context, enabled):
+    """儲存自動上傳開關。"""
+    _ocean_set_bool(context, KEY_AUTO_UPLOAD, enabled)
+
+
+def get_upload_server(context):
+    """上傳伺服器位址（IP:port，預設 10.223.0.10:8000）。"""
+    return _ocean_get_string(context, KEY_UPLOAD_SERVER, DEFAULT_UPLOAD_SERVER)
+
+
+def set_upload_server(context, server):
+    """儲存上傳伺服器位址。"""
+    _ocean_set_string(context, KEY_UPLOAD_SERVER, server)
+
+
+def is_auto_capture_save(context):
+    """Camera2 自動拍照原圖儲存開關（預設開啟）。"""
+    return _ocean_get_bool(context, KEY_AUTO_CAPTURE_SAVE, True)
+
+
+def set_auto_capture_save(context, enabled):
+    """儲存 Camera2 原圖儲存開關。"""
+    _ocean_set_bool(context, KEY_AUTO_CAPTURE_SAVE, enabled)
+
+
+def get_capture_interval(context):
+    """Camera2 自動拍照間隔（秒，預設 5）。"""
+    return _ocean_get_int(context, KEY_CAPTURE_INTERVAL_SEC, DEFAULT_CAPTURE_INTERVAL_SEC)
+
+
+def set_capture_interval(context, seconds):
+    """儲存 Camera2 自動拍照間隔。"""
+    _ocean_set_int(context, KEY_CAPTURE_INTERVAL_SEC, seconds)
+
+
+def get_capture_width(context):
+    """Camera2 自動拍照寬度（0=相機預設）。"""
+    return _ocean_get_int(context, KEY_CAPTURE_WIDTH, 0)
+
+
+def get_capture_height(context):
+    """Camera2 自動拍照高度（0=相機預設）。"""
+    return _ocean_get_int(context, KEY_CAPTURE_HEIGHT, 0)
+
+
+def set_capture_size(context, width, height):
+    """儲存 Camera2 自動拍照寬高。"""
+    _ocean_set_int(context, KEY_CAPTURE_WIDTH, width)
+    _ocean_set_int(context, KEY_CAPTURE_HEIGHT, height)
+
+
+def get_capture_shutter_ns(context):
+    """Camera2 快門時間（ns，預設 1/2000 秒 = 500000ns）。"""
+    return _ocean_get_long(context, KEY_CAPTURE_SHUTTER_NS, DEFAULT_CAPTURE_SHUTTER_NS)
+
+
+def set_capture_shutter_ns(context, ns):
+    """儲存 Camera2 快門時間。"""
+    _ocean_set_long(context, KEY_CAPTURE_SHUTTER_NS, ns)
+
+
+# ---------- 模型門檻設定（0.0～1.0） ----------
+
+def _format_threshold(value):
+    """將門檻格式化為簡短字串（例如 0.01、0.5、0.35、1）。"""
+    try:
+        v = float(value)
+    except Exception:
+        v = 0.0
+    if v == 0.0:
+        return "0"
+    if v == 1.0:
+        return "1"
+    text = ("%.4f" % v).rstrip("0").rstrip(".")
+    return text if text else "0"
+
+
+def _parse_threshold(value_text):
+    """解析門檻字串；非數字、NaN/Inf 或超出 0～1 回傳 None。"""
+    try:
+        v = float(str(value_text).strip())
+    except Exception:
+        return None
+    if not math.isfinite(v) or v < 0.0 or v > 1.0:
+        return None
+    return v
+
+
+def get_gate_threshold(context):
+    """取得純海分類器門檻（預設 0.01）；異常值退回預設。"""
+    try:
+        v = float(_ocean_prefs(context).getFloat(KEY_GATE_THRESHOLD, DEFAULT_GATE_THRESHOLD))
+    except Exception:
+        return DEFAULT_GATE_THRESHOLD
+    if not math.isfinite(v) or v < 0.0 or v > 1.0:
+        return DEFAULT_GATE_THRESHOLD
+    return v
+
+
+def get_gate_threshold_text(context):
+    """取得分類器門檻的顯示字串。"""
+    return _format_threshold(get_gate_threshold(context))
+
+
+def set_gate_threshold_text(context, value_text):
+    """驗證並儲存分類器門檻；成功回傳格式化字串，無效回傳空字串且不改原值。"""
+    v = _parse_threshold(value_text)
+    if v is None:
+        return ""
+    try:
+        _ocean_prefs(context).edit().putFloat(KEY_GATE_THRESHOLD, float(v)).apply()
+    except Exception:
+        return ""
+    return _format_threshold(v)
+
+
+def get_class_threshold(context, class_name):
+    """取得指定類別的 OBB 偵測門檻（預設 fish/boat/bird/other=0.5, net=0.35）。"""
+    if class_name not in DEFAULT_CLASS_THRESHOLDS:
+        return 0.5
+    default = DEFAULT_CLASS_THRESHOLDS[class_name]
+    key = CLASS_THRESHOLD_KEY_PREFIX + class_name
+    try:
+        v = float(_ocean_prefs(context).getFloat(key, default))
+    except Exception:
+        return default
+    if not math.isfinite(v) or v < 0.0 or v > 1.0:
+        return default
+    return v
+
+
+def get_class_thresholds(context):
+    """依 MODEL_CLASS_NAMES 順序回傳五個 OBB 類別門檻。"""
+    return [get_class_threshold(context, name) for name in MODEL_CLASS_NAMES]
+
+
+def get_class_threshold_text(context, class_name):
+    """取得指定類別門檻的顯示字串。"""
+    return _format_threshold(get_class_threshold(context, class_name))
+
+
+def set_class_threshold_text(context, class_name, value_text):
+    """驗證並儲存指定類別門檻；成功回傳格式化字串，無效回傳空字串且不改原值。"""
+    if class_name not in DEFAULT_CLASS_THRESHOLDS:
+        return ""
+    v = _parse_threshold(value_text)
+    if v is None:
+        return ""
+    key = CLASS_THRESHOLD_KEY_PREFIX + class_name
+    try:
+        _ocean_prefs(context).edit().putFloat(key, float(v)).apply()
+    except Exception:
+        return ""
+    return _format_threshold(v)

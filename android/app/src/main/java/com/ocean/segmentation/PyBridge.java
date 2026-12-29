@@ -417,4 +417,287 @@ public final class PyBridge {
             return "連線失敗：Python 執行失敗（" + e.getMessage() + "）";
         }
     }
+
+    // ---------- DNG 預覽定位（ocean_app.dng_preview） ----------
+
+    // 呼叫 Python 解析 DNG/TIFF，回傳 [orientation,w,h,segCount,off,len,...]；無預覽回傳 null。
+    public static int[] dngPreviewInfo(String path) {
+        try {
+            PyObject result = module("ocean_app.dng_preview")
+                    .callAttr("extract_preview_info", path);
+            if (result == null) return null;
+            List<PyObject> list = result.asList();
+            if (list == null || list.isEmpty()) return new int[0];
+            int[] values = new int[list.size()];
+            for (int i = 0; i < list.size(); i++) {
+                PyObject item = list.get(i);
+                values[i] = item == null ? 0 : item.toInt();
+            }
+            return values;
+        } catch (Exception e) {
+            Log.e(TAG, "dngPreviewInfo failed", e);
+            return null;
+        }
+    }
+
+    // ---------- App 共用設定（ocean_app.settings） ----------
+
+    // 呼叫 Python settings 的 boolean 取值方法。
+    public static boolean appPrefBool(Context context, String getter, boolean fallback) {
+        try {
+            return module("ocean_app.settings").callAttr(getter, context).toBoolean();
+        } catch (Exception e) {
+            Log.e(TAG, "appPrefBool " + getter + " failed", e);
+            return fallback;
+        }
+    }
+
+    // 呼叫 Python settings 的 int 取值方法。
+    public static int appPrefInt(Context context, String getter, int fallback) {
+        try {
+            return module("ocean_app.settings").callAttr(getter, context).toInt();
+        } catch (Exception e) {
+            Log.e(TAG, "appPrefInt " + getter + " failed", e);
+            return fallback;
+        }
+    }
+
+    // 呼叫 Python settings 的 long 取值方法。
+    public static long appPrefLong(Context context, String getter, long fallback) {
+        try {
+            return module("ocean_app.settings").callAttr(getter, context).toLong();
+        } catch (Exception e) {
+            Log.e(TAG, "appPrefLong " + getter + " failed", e);
+            return fallback;
+        }
+    }
+
+    // 呼叫 Python settings 的字串取值方法。
+    public static String appPrefString(Context context, String getter, String fallback) {
+        try {
+            PyObject result = module("ocean_app.settings").callAttr(getter, context);
+            if (result == null) return fallback;
+            String value = result.toString();
+            return value == null ? fallback : value;
+        } catch (Exception e) {
+            Log.e(TAG, "appPrefString " + getter + " failed", e);
+            return fallback;
+        }
+    }
+
+    // 呼叫 Python settings 的寫入方法（context 與參數攤平避免 Chaquopy varargs 問題）。
+    public static void appPrefSet(String setter, Context context, Object... args) {
+        try {
+            Object[] callArgs = new Object[args.length + 1];
+            callArgs[0] = context;
+            System.arraycopy(args, 0, callArgs, 1, args.length);
+            module("ocean_app.settings").callAttr(setter, (Object[]) callArgs);
+        } catch (Exception e) {
+            Log.e(TAG, "appPrefSet " + setter + " failed", e);
+        }
+    }
+
+    // 取得分類器（純海篩選）門檻顯示字串。
+    public static String modelGetGateThresholdText(Context context) {
+        try {
+            PyObject result = module("ocean_app.settings")
+                    .callAttr("get_gate_threshold_text", context);
+            return result == null ? "" : result.toString();
+        } catch (Exception e) {
+            Log.e(TAG, "modelGetGateThresholdText failed", e);
+            return "";
+        }
+    }
+
+    // 驗證並儲存分類器門檻；成功回傳格式化字串，無效回傳空字串。
+    public static String modelSetGateThresholdText(Context context, String raw) {
+        try {
+            PyObject result = module("ocean_app.settings")
+                    .callAttr("set_gate_threshold_text", context, raw == null ? "" : raw);
+            return result == null ? "" : result.toString();
+        } catch (Exception e) {
+            Log.e(TAG, "modelSetGateThresholdText failed", e);
+            return "";
+        }
+    }
+
+    // 取得指定類別 OBB 偵測門檻顯示字串。
+    public static String modelGetClassThresholdText(Context context, String className) {
+        try {
+            PyObject result = module("ocean_app.settings")
+                    .callAttr("get_class_threshold_text", context, className);
+            return result == null ? "" : result.toString();
+        } catch (Exception e) {
+            Log.e(TAG, "modelGetClassThresholdText failed", e);
+            return "";
+        }
+    }
+
+    // 取得五個 OBB 類別門檻（依 fish/boat/bird/net/other 順序）。
+    public static float[] modelGetClassThresholds(Context context) {
+        float[] defaults = {0.5f, 0.5f, 0.5f, 0.35f, 0.5f};
+        try {
+            PyObject result = module("ocean_app.settings")
+                    .callAttr("get_class_thresholds", context);
+            if (result == null) return defaults;
+            List<PyObject> list = result.asList();
+            if (list == null || list.size() != defaults.length) return defaults;
+            float[] values = new float[defaults.length];
+            for (int i = 0; i < values.length; i++) {
+                PyObject item = list.get(i);
+                values[i] = Float.parseFloat(item.toString());
+            }
+            return values;
+        } catch (Exception e) {
+            Log.e(TAG, "modelGetClassThresholds failed", e);
+            return defaults;
+        }
+    }
+
+    // 驗證並儲存指定類別門檻；成功回傳格式化字串，無效回傳空字串。
+    public static String modelSetClassThresholdText(Context context, String className, String raw) {
+        try {
+            PyObject result = module("ocean_app.settings")
+                    .callAttr("set_class_threshold_text", context, className,
+                            raw == null ? "" : raw);
+            return result == null ? "" : result.toString();
+        } catch (Exception e) {
+            Log.e(TAG, "modelSetClassThresholdText failed", e);
+            return "";
+        }
+    }
+
+    // ---------- 結果檔案管理（ocean_app.result_store） ----------
+
+    // 取得指定類型結果目錄路徑。
+    public static String resultGetDir(Context context, String kind) {
+        try {
+            PyObject result = module("ocean_app.result_store")
+                    .callAttr("get_dir_path", context, kind);
+            return result == null ? "" : result.toString();
+        } catch (Exception e) {
+            Log.e(TAG, "resultGetDir failed", e);
+            return "";
+        }
+    }
+
+    // 列出指定類型結果目錄的 JPEG 路徑（新到舊）。
+    public static String[] resultListImages(Context context, String kind) {
+        try {
+            PyObject result = module("ocean_app.result_store")
+                    .callAttr("list_images", context, kind);
+            if (result == null) return new String[0];
+            List<PyObject> list = result.asList();
+            if (list == null) return new String[0];
+            String[] paths = new String[list.size()];
+            for (int i = 0; i < list.size(); i++) {
+                PyObject item = list.get(i);
+                paths[i] = item == null ? "" : item.toString();
+            }
+            return paths;
+        } catch (Exception e) {
+            Log.e(TAG, "resultListImages failed", e);
+            return new String[0];
+        }
+    }
+
+    // 在指定目錄配置新的結果圖路徑。
+    public static String resultAllocatePath(Context context, String kind, String prefix) {
+        try {
+            PyObject result = module("ocean_app.result_store")
+                    .callAttr("allocate_image_path", context, kind, prefix);
+            return result == null ? "" : result.toString();
+        } catch (Exception e) {
+            Log.e(TAG, "resultAllocatePath failed", e);
+            return "";
+        }
+    }
+
+    // 呼叫 Python result_store 無回傳值的檔案管理方法。
+    private static void resultCall(String fn, Object... args) {
+        try {
+            module("ocean_app.result_store").callAttr(fn, args);
+        } catch (Exception e) {
+            Log.e(TAG, "result_store." + fn + " failed", e);
+        }
+    }
+
+    // seg_image 寫檔後處理（清 JSON、容量裁切）。
+    public static void resultAfterSegSave(Context context, String path) {
+        resultCall("after_seg_save", context, path);
+    }
+
+    // prev_image 畫框結果寫檔後處理。
+    public static void resultAfterPrevResultSave(Context context, String path) {
+        resultCall("after_prev_result_save", context, path);
+    }
+
+    // prev_image 原圖預覽寫檔後處理（timing、50 張上限）。
+    public static void resultAfterPrevOriginalSave(Context context, String path, String timing) {
+        resultCall("after_prev_original_save", context, path, timing == null ? "" : timing);
+    }
+
+    // auto_capture_image 寫檔後容量裁切。
+    public static void resultAfterAutoCaptureSave(Context context, String path) {
+        resultCall("after_auto_capture_save", context, path);
+    }
+
+    // 清理舊版殘留 JSON。
+    public static void resultCleanupLegacyJson(Context context) {
+        resultCall("cleanup_legacy_json", context);
+    }
+
+    // 刪除同名 JSON sidecar。
+    public static void resultDeleteJsonSidecar(String path) {
+        resultCall("delete_json_sidecar", path);
+    }
+
+    // 寫入 timing。
+    public static void resultSaveTiming(String path, String timing) {
+        resultCall("save_timing", path, timing == null ? "" : timing);
+    }
+
+    // 讀取 timing；不存在回傳空字串。
+    public static String resultReadTiming(String path) {
+        try {
+            PyObject result = module("ocean_app.result_store")
+                    .callAttr("read_timing_or_empty", path);
+            return result == null ? "" : result.toString();
+        } catch (Exception e) {
+            Log.e(TAG, "resultReadTiming failed", e);
+            return "";
+        }
+    }
+
+    // 清空指定結果目錄。
+    public static void resultClearDir(Context context, boolean autoCapture) {
+        resultCall("clear_dir", context, autoCapture);
+    }
+
+    // 刪除圖片與同名 JSON/timing。
+    public static void resultDeletePair(String path) {
+        resultCall("delete_pair", path);
+    }
+
+    // 同名 JSON 路徑。
+    public static String resultJsonFor(String path) {
+        try {
+            PyObject result = module("ocean_app.result_store").callAttr("json_for", path);
+            return result == null ? "" : result.toString();
+        } catch (Exception e) {
+            Log.e(TAG, "resultJsonFor failed", e);
+            return "";
+        }
+    }
+
+    // 同名 timing 路徑。
+    public static String resultTimingFor(String path) {
+        try {
+            PyObject result = module("ocean_app.result_store").callAttr("timing_for", path);
+            return result == null ? "" : result.toString();
+        } catch (Exception e) {
+            Log.e(TAG, "resultTimingFor failed", e);
+            return "";
+        }
+    }
 }

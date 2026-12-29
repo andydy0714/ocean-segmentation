@@ -19,12 +19,10 @@ import threading
 import time
 from urllib.parse import quote
 
+from ocean_app import settings as app_settings
 from ocean_app.log import log as _session_log
 
-PREFS_NAME = "ocean_seg_prefs"
-KEY_AUTO_UPLOAD = "auto_upload"
-KEY_UPLOAD_SERVER = "upload_server"
-DEFAULT_SERVER = "10.223.0.10:8000"
+DEFAULT_SERVER = app_settings.DEFAULT_UPLOAD_SERVER
 
 MAX_ATTEMPTS = 3
 RETRY_DELAY_S = 1.5
@@ -86,15 +84,10 @@ def normalize_server_address(value):
     return "%s:%d" % (host, port)
 
 
-def _prefs(context):
-    """取得與 Java AppPreferences 共用的 SharedPreferences 物件。"""
-    return context.getSharedPreferences(PREFS_NAME, 0)
-
-
 def is_auto_upload(context):
-    """讀取是否啟用自動上傳（預設關閉）。"""
+    """讀取是否啟用自動上傳（委派 ocean_app.settings，預設關閉）。"""
     try:
-        return bool(_prefs(context).getBoolean(KEY_AUTO_UPLOAD, False))
+        return bool(app_settings.is_auto_upload(context))
     except Exception:
         return False
 
@@ -102,7 +95,7 @@ def is_auto_upload(context):
 def get_server_address(context):
     """讀取目前設定的上傳伺服器位址；未設定或格式異常時退回預設值。"""
     try:
-        stored = _prefs(context).getString(KEY_UPLOAD_SERVER, DEFAULT_SERVER)
+        stored = app_settings.get_upload_server(context)
         normalized = normalize_server_address(stored)
         return normalized if normalized else DEFAULT_SERVER
     except Exception:
