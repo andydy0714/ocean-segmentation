@@ -1,20 +1,24 @@
 package com.ocean.segmentation;
 
 import android.app.Activity;
+import android.content.Context;
 import android.os.Bundle;
+import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.Button;
 import android.widget.CompoundButton;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
 
-/** 自動辨識設定子頁面：自動辨識、自動辨識儲存與自動上傳開關。 */
+/** 自動辨識設定子頁面：自動辨識、自動辨識儲存、自動上傳開關與上傳伺服器位址。 */
 public class AutoRecognizeSettingsActivity extends Activity {
 
-    // 建立自動辨識設定頁（自動辨識、自動儲存與自動上傳開關）。
+    // 建立自動辨識設定頁（自動辨識、自動儲存、自動上傳與伺服器位址設定）。
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -91,11 +95,89 @@ public class AutoRecognizeSettingsActivity extends Activity {
                     }
                 }));
         root.addView(makeHint("開啟後，「選擇圖片」、「自動拍照」、「相機拍照」三個入口只要產生新的"
-                + "辨識結果圖，就會在背景嘗試上傳到地面站電腦的 "
-                + PhotoUploadManager.UPLOAD_URL + "（需在電腦手動啟動 "
-                + "ground_station/photo_upload_server.py 監聽 8000 port，檔案存到 "
+                + "辨識結果圖，就會在背景嘗試上傳到目前設定的地面站地址（下方可修改 IP:port，"
+                + "預設 " + AppPreferences.DEFAULT_UPLOAD_SERVER + "；需在電腦手動啟動 "
+                + "ground_station/photo_upload_server.py，可用 --port 指定相同 port，檔案存到 "
                 + "ground_station/uploads）。只上傳辨識後的結果圖片，不上傳 JSON；上傳失敗會"
                 + "自動重試 3 次並記錄於 capture_log.txt。"));
+
+        // 上傳伺服器位址輸入（IP:port），修改後下一個上傳請求立即套用
+        TextView serverLabel = new TextView(this);
+        serverLabel.setText("上傳伺服器位址（IP:port）");
+        serverLabel.setTextSize(15);
+        serverLabel.setTextColor(0xFF222222);
+        serverLabel.setPadding(0, 4, 0, 4);
+        root.addView(serverLabel);
+
+        final EditText serverInput = new EditText(this);
+        serverInput.setSingleLine(true);
+        serverInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        serverInput.setTextSize(16);
+        serverInput.setHint(AppPreferences.DEFAULT_UPLOAD_SERVER);
+        serverInput.setText(PhotoUploadManager.getServerAddress(this));
+        root.addView(serverInput, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        final TextView serverStatus = new TextView(this);
+        serverStatus.setTextSize(13);
+        serverStatus.setTextColor(0xFF2E7D32);
+        serverStatus.setPadding(0, 4, 0, 4);
+        serverStatus.setText("目前上傳位址：" + PhotoUploadManager.getUploadEndpoint(this) + "?name=<檔名>");
+
+        // 儲存位址與測試連線（GET /health）按鈕列
+        LinearLayout serverButtons = new LinearLayout(this);
+        serverButtons.setOrientation(LinearLayout.HORIZONTAL);
+        serverButtons.setGravity(Gravity.CENTER_VERTICAL);
+        Button saveServerBtn = new Button(this);
+        saveServerBtn.setText("儲存位址");
+        saveServerBtn.setAllCaps(false);
+        Button testServerBtn = new Button(this);
+        testServerBtn.setText("測試連線");
+        testServerBtn.setAllCaps(false);
+        LinearLayout.LayoutParams halfLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        serverButtons.addView(saveServerBtn, halfLp);
+        serverButtons.addView(testServerBtn, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        root.addView(serverButtons);
+        root.addView(serverStatus);
+
+        saveServerBtn.setOnClickListener(new View.OnClickListener() {
+            // 驗證並儲存目前輸入的上傳伺服器位址。
+            @Override
+            public void onClick(View v) {
+                saveServerAddress(serverInput, serverStatus);
+            }
+        });
+        testServerBtn.setOnClickListener(new View.OnClickListener() {
+            // 先驗證儲存位址，再於背景執行緒 GET /health 測試連線。
+            @Override
+            public void onClick(View v) {
+                if (!saveServerAddress(serverInput, serverStatus)) return;
+                testServerBtn.setEnabled(false);
+                serverStatus.setTextColor(0xFF666666);
+                serverStatus.setText("測試連線中...");
+                final Context appContext = getApplicationContext();
+                new Thread(new Runnable() {
+                    // 背景執行 HTTP GET /health。
+                    @Override
+                    public void run() {
+                        final String result = PhotoUploadManager.testConnection(appContext);
+                        runOnUiThread(new Runnable() {
+                            // 回到 UI 執行緒顯示測試結果。
+                            @Override
+                            public void run() {
+                                if (isFinishing() || isDestroyed()) return;
+                                testServerBtn.setEnabled(true);
+                                boolean ok = result.startsWith("連線正常");
+                                serverStatus.setTextColor(ok ? 0xFF2E7D32 : 0xFFD32F2F);
+                                serverStatus.setText(result);
+                            }
+                        });
+                    }
+                }).start();
+            }
+        });
 
         // 外層加 ScrollView，避免橫屏小高度時內容被裁切
         ScrollView scroll = new ScrollView(this);
@@ -126,6 +208,24 @@ public class AutoRecognizeSettingsActivity extends Activity {
         toggle.setOnCheckedChangeListener(listener);
         row.addView(toggle);
         return row;
+    }
+
+    // 驗證並儲存伺服器輸入欄；格式錯誤顯示紅字且不覆蓋舊設定
+    private boolean saveServerAddress(EditText serverInput, TextView serverStatus) {
+        String normalized = PhotoUploadManager.normalizeServerAddress(
+                serverInput.getText().toString());
+        if (normalized == null) {
+            serverStatus.setTextColor(0xFFD32F2F);
+            serverStatus.setText("格式錯誤：請使用 IP:port，例如 "
+                    + AppPreferences.DEFAULT_UPLOAD_SERVER + "（留空恢復預設）");
+            return false;
+        }
+        AppPreferences.setUploadServer(this, normalized);
+        serverInput.setText(normalized);
+        serverStatus.setTextColor(0xFF2E7D32);
+        serverStatus.setText("已儲存，上傳位址："
+                + PhotoUploadManager.getBaseUrl(normalized) + "/upload");
+        return true;
     }
 
     // 建立欄位下方說明小字

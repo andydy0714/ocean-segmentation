@@ -131,9 +131,9 @@ android/
 ### 權限
 - `CAMERA`：Camera2「自動拍照」與選圖。
 - `MANAGE_EXTERNAL_STORAGE`：原廠相機 50MP 自動拍照、管理 `DCIM/Camera`、容量刪除。
-- `INTERNET`：MAVLink TCP server/client 與辨識結果自動上傳（HTTP POST port 8000）。
+- `INTERNET`：MAVLink TCP server/client 與辨識結果自動上傳（HTTP POST `/upload`、GET `/health`，預設 port 8000，可設定）。
 - `ACCESS_LOCAL_NETWORK`：Android 17 連 wi-Fi/區域網路（SITL/地面站/radio）。
-- `android:usesCleartextTraffic="true"`：允許 HTTP 明文連到地面站 `http://10.223.0.10:8000`。
+- `android:usesCleartextTraffic="true"`：允許 HTTP 明文連到地面站（預設 `http://10.223.0.10:8000`，可在設定修改 IP:port）。
 - `KILL_BACKGROUND_PROCESSES`：停止拍照時關閉原廠相機背景程序。
 - `POST_NOTIFICATIONS`：Foreground 拍照通知與錯誤通知。
 - `WAKE_LOCK`：飛控心跳/拍照中保持螢幕常亮。
@@ -160,7 +160,7 @@ android/
    - 否則以長邊 1920 解碼（50MP 8160×6120 → `inSampleSize=4` → **2040×1530**）跑 `OceanDetector.detect()`，由 `OverlayRenderer` 畫旋轉框、顯示物件數與各階段耗時；模型輸入仍固定 letterbox 到 1280×1280，模型本身不變。
 5. 結果存入 `prev_image`（主頁滑動歷史）；若開啟「自動辨識儲存」且偵測到物件，另存 `seg_image`。**畫框完成後 JSON 不保存並清除同名舊檔**。
 6. 每張圖的耗時存在對應 `.timing` 檔，左右滑動預覽時上方狀態列同步顯示。
-7. 若開啟「啟用自動上傳」，本次新產生的辨識結果圖（優先 `seg_image`，否則 `prev_image`）會交由 `PhotoUploadManager` 背景 POST 到 `http://10.223.0.10:8000/upload?name=<檔名>`，失敗重試 3 次；只傳圖片，不傳 JSON/timing。
+7. 若開啟「啟用自動上傳」，本次新產生的辨識結果圖（優先 `seg_image`，否則 `prev_image`）會交由 `PhotoUploadManager` 背景 POST 到 `http://<設定IP:port>/upload?name=<檔名>`（預設 `10.223.0.10:8000`），失敗重試 3 次；只傳圖片，不傳 JSON/timing。每次嘗試上傳都會重新讀取目前設定，改位址後下一個請求立即套用。
 
 儲存上限（`ResultStore`）：
 - `seg_image`：超過 50GB 自動刪最舊。
@@ -328,13 +328,14 @@ android/
 
 ### 設定儲存分層
 - **Python `settings.py`**：原廠相機拍照設定與飛控設定（`auto_capture_50mp_prefs`：interval、延遲、running、stopped_by_user、capture_count、last_error、captured_files、fc_tcp_host/port、fc_serial_baud 等）；Java 透過 `SettingsGateway` 存取。
-- **Java `AppPreferences.java`**：自動辨識、自動上傳與 Camera2 自動拍照設定（`ocean_seg_prefs`：auto_recognize、auto_save、auto_upload、auto_capture_save、capture_interval_sec、capture_width/height、capture_shutter_ns）。
+- **Java `AppPreferences.java`**：自動辨識、自動上傳與 Camera2 自動拍照設定（`ocean_seg_prefs`：auto_recognize、auto_save、auto_upload、upload_server、auto_capture_save、capture_interval_sec、capture_width/height、capture_shutter_ns）。
 - **`ResultStore.java`**：只負責 `seg_image`、`prev_image`、`auto_capture_image` 檔案 I/O 與容量裁切；不再寫入 JSON（只保留結果 JPEG 與 `.timing`）。
 
 ### 設定 → 自動辨識設定
 - 自動辨識：開啟/關閉（關閉時三個入口都只存原圖預覽，不跑模型；相機拍照也只保存原圖）。
 - 自動辨識儲存：辨識到物件時是否自動存 `seg_image`（不再存 JSON）。
-- 啟用自動上傳（預設關）：開啟後三個入口的新辨識結果圖都會嘗試上傳到地面站 `http://10.223.0.10:8000/upload`，對應電腦端 `ground_station/photo_upload_server.py`，檔案存到 `ground_station/uploads/`。上傳佇列不限制圖片格式（含 DNG），但略過 `.json`、`.timing`、`.part`。
+- 啟用自動上傳（預設關）：開啟後三個入口的新辨識結果圖都會嘗試上傳到設定頁的伺服器位址 `http://<IP:port>/upload`（預設 `10.223.0.10:8000`），對應電腦端 `ground_station/photo_upload_server.py`（可用 `--port` 指定 port），檔案存到 `ground_station/uploads/`。上傳佇列不限制圖片格式（含 DNG），但略過 `.json`、`.timing`、`.part`。
+- 上傳伺服器位址（IP:port）：可在同頁修改、按「儲存位址」驗證（留空恢復預設），或按「測試連線」先儲存再送 `GET /health` 確認連線；格式錯誤會顯示紅字且不覆蓋舊設定。
 
 ### 設定 → 自動拍照設定（Camera2）
 - 自動拍照儲存
@@ -454,7 +455,7 @@ adb shell run-as com.ocean.segmentation cat shared_prefs/auto_capture_50mp_prefs
    - 專業模式 RAW 開啟時會輸出 DNG（8160×6120，130～200MB/張）；若需要 JPG，可在專業模式設定關閉 RAW（若系統支援）。
    - DNG 辨識依賴檔案內嵌 JPEG 預覽（IFD0/SubIFD）；若該 DNG 沒有可用預覽，會跳過辨識並在 log 註記，但仍保留原 DNG 與容量管理。若需要完整 50MP 畫框輸出，建議專業模式關閉 RAW 使用 50MP JPG，或確認 DNG 預覽尺寸足夠。
 3. **自動上傳**
-   - 手機需連上可達 PC `10.223.0.10` 的網路（Wi-Fi 或 USB Ethernet → Doodle Labs radio），PC 需手動執行 `ground_station/photo_upload_server.py` 監聽 8000；Android 17 需允許「區域網路」權限。
+   - 手機需連上可達 PC（預設 `10.223.0.10`）的網路（Wi-Fi 或 USB Ethernet → Doodle Labs radio），PC 需手動執行 `ground_station/photo_upload_server.py`（預設監聽 8000，可用 `--port` 修改，App 設定要填相同 IP:port）；Android 17 需允許「區域網路」權限。
    - 上傳佇列為 App 行程內背景執行緒；若 App 程序被系統殺掉，尚未完成的佇列不會續傳。
    - 自動上傳只傳辨識結果圖片，不上傳 JSON、`.timing` 或原始 DNG（除非日後把 DNG 加入上傳佇列；伺服器已支援任意格式與單檔 512MB）。
 4. **1 秒 RAW 50MP 長時間拍攝**

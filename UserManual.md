@@ -306,7 +306,7 @@ adb install -r android\app\build\outputs\apk\debug\app-debug.apk
    - DNG（專業模式 RAW）：支援解析 TIFF 寬高、判定 50MP，不改寫 EXIF。
    - 登記到容量管理清單與累計拍照張數。
    - 若「自動辨識」開啟：背景執行緒接續跑分類器＋完整推論＋畫框，儲存邏輯與「選擇圖片／自動拍照」相同（存 `prev_image`，有物件且開啟自動儲存再存 `seg_image`，不存 JSON）。DNG 會先擷取檔案內嵌 JPEG 預覽再辨識；若無可用預覽則只在 log 記錄並跳過辨識，原 DNG 不受影響。
-   - 若「啟用自動上傳」也開啟：本次新辨識結果圖會嘗試 POST 到地面站電腦 port 8000（見下方自動上傳說明）。
+   - 若「啟用自動上傳」也開啟：本次新辨識結果圖會嘗試 POST 到設定的地面站電腦位址（預設 port 8000，見下方自動上傳說明）。
 
 #### 容量管理
 - 本服務追蹤的照片總量 > **190GiB** 或手機剩餘空間 < **5GiB** 時，每次快門前：
@@ -318,12 +318,15 @@ adb install -r android\app\build\outputs\apk\debug\app-debug.apk
 
 ### 「啟用自動上傳」（地面站電腦接收）
 - 位置：設定 → 自動辨識設定 →「啟用自動上傳」開關（預設關閉）。
-- 開啟後，「選擇圖片」、「自動拍照」、「相機拍照」三個入口只要產生新的辨識結果圖，就會在背景嘗試上傳到固定位址 `http://10.223.0.10:8000/upload?name=<檔名>`；只傳辨識結果圖片，不上傳 JSON、`.timing` 或原始 DNG。上傳佇列本身不限制格式（jpg/png/dng 等皆可，伺服器單檔上限 512MB）。
+- 開啟後，「選擇圖片」、「自動拍照」、「相機拍照」三個入口只要產生新的辨識結果圖，就會在背景嘗試上傳到設定的伺服器位址 `http://<IP:port>/upload?name=<檔名>`（預設 `10.223.0.10:8000`）；只傳辨識結果圖片，不上傳 JSON、`.timing` 或原始 DNG。上傳佇列本身不限制格式（jpg/png/dng 等皆可，伺服器單檔上限 512MB）。
+- 同頁下方可修改「上傳伺服器位址（IP:port）」：按「儲存位址」驗證並儲存，留空恢復預設；按「測試連線」會先儲存再送 `GET /health` 確認連線。
 - 電腦端需手動啟動接收伺服器（存到 `ground_station/uploads/`）：
   ```powershell
   python ground_station\photo_upload_server.py
+  # 改用其他 port，App 設定也要填相同 port
+  python ground_station\photo_upload_server.py --port 9000
   ```
-  健康檢查：`http://10.223.0.10:8000/health` 回傳 `OK`。
+  健康檢查：`http://<IP:port>/health` 回傳 `OK`。
 - 手機與電腦經 Doodle Labs radio 連線時：手機 USB Ethernet 靜態 IP `10.223.0.150/16`、gateway `10.223.0.1`，PC Ethernet `10.223.0.10/16`；手機需關閉 Wi-Fi/行動數據，Android 17 允許「區域網路」權限。App 上傳失敗會重試 3 次並記錄於 `capture_log.txt`（`upload OK` / `upload failed` / `upload GIVE UP`）。
 
 #### 停止

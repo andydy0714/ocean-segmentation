@@ -3,8 +3,10 @@ r"""最簡地面站照片接收伺服器：接收手機 HTTP POST 的圖片。
 
 用法：
     python ground_station\photo_upload_server.py
+    python ground_station\photo_upload_server.py --port 9000
     curl --data-binary @test.jpg "http://10.223.0.10:8000/upload?name=test.jpg"
 """
+import argparse
 import os
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -77,5 +79,18 @@ class UploadHandler(BaseHTTPRequestHandler):
             self.reply(500, "Upload failed: %s\n" % e)
 
 
-print("Listening on http://%s:%d/upload (儲存到 %s)" % (HOST, PORT, UPLOAD_DIR), flush=True)
-ThreadingHTTPServer((HOST, PORT), UploadHandler).serve_forever()
+def main():
+    global PORT
+    parser = argparse.ArgumentParser(description="接收手機 App 自動上傳的辨識結果圖片")
+    parser.add_argument("--port", type=int, default=PORT,
+                        help="監聽 port（預設 8000，需與 App 設定 → 自動辨識設定 → 上傳伺服器位址一致）")
+    args = parser.parse_args()
+    if not (1 <= args.port <= 65535):
+        parser.error("port 必須介於 1 到 65535")
+    PORT = args.port
+    print("Listening on http://%s:%d/upload (儲存到 %s)" % (HOST, PORT, UPLOAD_DIR), flush=True)
+    ThreadingHTTPServer((HOST, PORT), UploadHandler).serve_forever()
+
+
+if __name__ == "__main__":
+    main()

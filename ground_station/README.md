@@ -14,7 +14,7 @@
 | `sitl_common.py` | Docker SITL 測試共用常數、subprocess 與 Docker 容器控制 |
 | `sitl_phone.py` | adb 手機設定、無障礙服務重啟與 capture_log 輪詢 |
 | `sitl_mavlink.py` | MAVLink 控制端操作（EKF/GUIDED/解鎖/起飛/RTL/上鎖） |
-| `photo_upload_server.py` | 接收手機 App 自動上傳的辨識結果圖片（HTTP POST port 8000，存到 `uploads/`） |
+| `photo_upload_server.py` | 接收手機 App 自動上傳的辨識結果圖片（HTTP POST，預設 port 8000，可用 `--port` 修改，存到 `uploads/`） |
 | `README.md` | 本文件 |
 
 電腦端依賴：
@@ -294,14 +294,16 @@ adb forward tcp:5760 tcp:5760
 ## 10. 照片上傳伺服器（`photo_upload_server.py`）
 
 用途：接收手機 App 開啟「設定 → 自動辨識設定 → 啟用自動上傳」後產生的辨識結果圖片。
-App 端固定送出 `POST http://10.223.0.10:8000/upload?name=<檔名>`，只上傳辨識後圖片，不上傳 JSON。
+App 端送出 `POST http://<IP:port>/upload?name=<檔名>`（預設 `10.223.0.10:8000`，可在 App 設定 → 自動辨識設定填寫 `IP:port` 並用 GET `/health` 測試連線），只上傳辨識後圖片，不上傳 JSON。
 
 ### 啟動（手動）
 ```powershell
 python ground_station\photo_upload_server.py
+# 自訂 port（App 設定要填相同 port，例如 10.223.0.10:9000）
+python ground_station\photo_upload_server.py --port 9000
 ```
-- 監聽 `0.0.0.0:8000`，檔案存到 `ground_station/uploads/`（同名檔會自動加時間戳，先寫 `.part` 再原子改名）。
-- 健康檢查：`http://10.223.0.10:8000/health` 回傳 `OK`。
+- 預設監聽 `0.0.0.0:8000`，可用 `--port` 修改；檔案存到 `ground_station/uploads/`（同名檔會自動加時間戳，先寫 `.part` 再原子改名）。
+- 健康檢查：`http://<IP:port>/health` 回傳 `OK`。
 - 單檔上限 `MAX_BYTES = 512MB`，可容納 50MP DNG/RAW；格式不限制（App 目前自動上傳的是辨識結果 JPEG）。
 - 若只在本機測試可用 `curl`：
   ```powershell

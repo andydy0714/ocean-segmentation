@@ -12,7 +12,10 @@ public final class AppPreferences {
     private static final String KEY_AUTO_RECOGNIZE = "auto_recognize";
     private static final String KEY_AUTO_SAVE = "auto_save";
     private static final String KEY_AUTO_UPLOAD = "auto_upload";
+    private static final String KEY_UPLOAD_SERVER = "upload_server";
     private static final String KEY_AUTO_CAPTURE_SAVE = "auto_capture_save";
+    // 預設上傳伺服器位址（radio 實測：PC Ethernet 10.223.0.10，port 8000）
+    public static final String DEFAULT_UPLOAD_SERVER = "10.223.0.10:8000";
     public static final String KEY_CAPTURE_INTERVAL = "capture_interval_sec";
     public static final String KEY_CAPTURE_WIDTH = "capture_width";
     public static final String KEY_CAPTURE_HEIGHT = "capture_height";
@@ -59,6 +62,18 @@ public final class AppPreferences {
     public static void setAutoUpload(Context context, boolean enabled) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit().putBoolean(KEY_AUTO_UPLOAD, enabled).apply();
+    }
+
+    // 取得上傳伺服器位址（格式 IP:port），未設定時回傳預設值。
+    public static String getUploadServer(Context context) {
+        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_UPLOAD_SERVER, DEFAULT_UPLOAD_SERVER);
+    }
+
+    // 儲存上傳伺服器位址（格式 IP:port）。
+    public static void setUploadServer(Context context, String server) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putString(KEY_UPLOAD_SERVER, server).apply();
     }
 
     // 自動拍照原圖儲存開關（預設開啟）。
