@@ -66,6 +66,7 @@ pip install pymavlink
 ### 目前 GCS → 飛控 → 手機 狀態
 - 已重構：`StreamMavlinkParser`（USB/TCP）與 `MavlinkServer` 共用 `CommandHandler`，現在都能解析 `COMMAND_LONG`（2000/2001/31000）並透過各自 TX 佇列回 `COMMAND_ACK` / `STATUSTEXT`。
 - 已支援：`HEARTBEAT`、`GLOBAL_POSITION_INT`（相對高度）、`VFR_HUD`（忽略 AMSL）、`COMMAND_LONG`（拍照命令）。
+- 網路傳輸：Wi-Fi 或 USB_DEV（USB Ethernet）經 Doodle Labs radio 都是同一條 TCP 路徑；USB_DEV 不是 USB serial，不會使用 App 的 USB serial 權限。沒有 radio 時可改走 Wi-Fi 或 `adb forward` 測試。
 - **尚未支援**：
   - 手機定期送 HEARTBEAT（camera component）給飛控，讓飛控穩定辨識相機元件
   - 飛控韌體 routing：確認地面站送到飛控的命令與 ACK/STATUSTEXT 是否會轉發到手機所接的 TELEM/USB 埠（可能需要 FC Lua/router 設定）
@@ -237,6 +238,17 @@ adb forward tcp:5760 tcp:5760
 - App 預設 baud 57600；需與飛控一致。
 - USB 模組需 3.3V 邏輯，不要使用 RS232 ±12V 版本。
 
+### 方式 C：手機 USB-C 接 Doodle Labs BRK400 USB_DEV（USB Ethernet）+ radio
+- 此接法給手機的是 **USB 網卡（Ethernet）**，不是 USB serial；App 的 `UsbSerialBridge` 會顯示 `USB serial: no supported device`，不會跳出 USB serial 權限視窗。
+- 圖片上傳：App 以 HTTP 經 radio 送到 PC 的 `photo_upload_server.py`（預設 `10.223.0.10:8000`）。
+- MAVLink：只能走 **TCP**，不能走 App 的 USB serial 路徑。飛控 MAVLink 必須先進入 IP 網路，例如：
+  - 飛控 TELEM/UART 接 PC，由 MAVProxy / mavlink-router / pymavlink 開 TCP endpoint（例如 `10.223.0.10:5762`），手機 App 用 TCP client 連線；
+  - 或 companion computer / serial-to-IP gateway 提供 TCP endpoint；
+  - 或 PC 主動連手機 MAVLink server `10.223.0.150:5760` 並轉送 heartbeat/telemetry。
+- 手機 App 的 TCP client 位址透過 `files/fc_tcp.txt` 或 prefs `fc_tcp_host/fc_tcp_port` 設定（目前無 UI，改完重啟無障礙服務）。
+- 仍需要 Android 17「區域網路」權限（`ACCESS_LOCAL_NETWORK`）、無障礙、所有檔案存取權；radio 本身不會把飛控序列資料自動轉成 MAVLink/TCP。
+- USB-C 埠同時被 USB_DEV 使用，不能再同時插 USB OTG serial 飛控（除非用支援的 Hub）。
+
 ### 同時充電
 - 手機只有一個 USB-C 埠；若要用 Type-C 同時接飛控與充電，需「支援 OTG + 充電」的 Hub/轉接器，且先在地面確認「充電中」與「MAVLink 心跳」同時成立。
 - 不建議普通被動 Y 分線器：可能無法進入 OTG、充電與資料衝突、或 5V 互相反灌。
@@ -336,6 +348,59 @@ python ground_station\photo_upload_server.py --port 9000
 - PC 防火牆需允許 TCP 8000 入站；Android 17 手機需允許 App「區域網路」權限。
 - 手機 App 的 `seg_image` 位於 `Android/data/com.ocean.segmentation/files/seg_image`，受 scoped storage 限制 Termux 無法直接讀取，因此由 App 自己 POST 上傳；PC 端 MTP 可見該資料夾。
 - 上傳結果可從手機 `capture_log.txt` 查看：`upload queued`、`upload OK`、`upload failed`、`upload GIVE UP`。
+
+#### 同網段說明
+- 目前遮罩是 `/16`，所以 `10.223.0.10`（PC）、`10.223.0.150`（手機）、`10.223.62.59`（機載 radio）、`10.223.62.75`（地面 radio）全都在同一個子網 `10.223.0.0/16`，手機與 PC 可直接 ARP/連線，不需 gateway routing。
+- 兩台 radio 正常組成同一個 Mesh 時，對 Ethernet 而言像 L2 透明橋接；真正要互相通訊的是手機與 PC，兩者需在同網段（或另設路由）。radio 自己的管理 IP 若改成不同網段，資料橋接通常仍可通，但手機就不能直接開 radio 管理頁。
+- 若要讓手機與 PC 分屬不同子網，必須另外設定 router/gateway/NAT（或 radio 的路由模式），只改 radio IP 不會自動提供 L3 routing。
+- 手機與 PC 要在同網段、Android 17 需「區域網路」權限、PC 防火牆放行 port 8000。
+
+---
+
+## 11. 沒有 radio 時的測試方式
+
+### A. App 本機功能（完全不需要網路）
+1. 安裝 APK、開啟無障礙與所有檔案存取權。
+2. 「選擇圖片」：測 224 篩選 → 完整推論 → 畫框 → 預覽 → `prev_image` / `seg_image`；確認沒有 `.json`。
+3. 「相機拍照」：相機重啟後 12MP 應自動切到 50MP，log 出現 `resolution NORMAL -> clicked to switch 50MP`、`resolution switched to 50MP (HIGH)`、`capture OK ... dims=8160x6120`、`stock-camera recognition OK`。
+4. 用 `adb shell tail -n 100 /sdcard/Android/data/com.ocean.segmentation/files/capture_log.txt` 或 PC MTP 看 log；用 MTP 看 `Android/data/com.ocean.segmentation/files/prev_image` 是否有新結果圖。
+
+### B. 上傳功能（用同一 Wi-Fi 區網模擬 radio）
+1. 手機與 PC 連同一個 Wi-Fi；手機關閉 USB Ethernet 靜態 IP（避免路由衝突）。
+2. PC 查 Wi-Fi IP（`ipconfig`），例如 `192.168.68.60`，啟動：
+   ```powershell
+   python ground_station\photo_upload_server.py
+   ```
+   Windows 防火牆允許 TCP 8000（或該 Python 程式）。
+3. App 設定 → 自動辨識設定：上傳伺服器 IP/port 改成 `PC Wi-Fi IP` 與 `8000`，按「儲存位址」再按「測試連線」；PC 視窗應出現 `[GET] /health ... -> 200 OK`，App 顯示「連線正常」。
+4. 打開「啟用自動上傳」，選一張有物件的圖或使用「相機拍照」；PC 應出現 `[POST] /upload ...`、`[UPLOAD OK] ... elapsed_ms=...`，檔案出現在 `ground_station/uploads/`；手機 `capture_log.txt` 有 `upload OK ... elapsed_ms=...`。
+5. 測完可把 App 伺服器改回 `10.223.0.10:8000`。
+6. 或用 USB 連 PC 做 adb reverse（不用 Wi-Fi）：PC 先跑 server，執行
+   ```powershell
+   adb reverse tcp:8000 tcp:8000
+   ```
+   App 上傳位址暫填 `127.0.0.1:8000` 測試；測完改回 `10.223.0.10:8000` 並可 `adb reverse --remove tcp:8000`。
+
+### C. MAVLink / 飛控（不需要 radio）
+- Docker SITL + 手機 Wi-Fi TCP client：
+  ```powershell
+  .venv\Scripts\python.exe ground_station\docker_sitl_flight_test.py
+  ```
+- 簡單模擬飛控 + adb forward：
+  ```powershell
+  adb forward tcp:5760 tcp:5760
+  .venv\Scripts\python.exe ground_station\simulated_flight_controller.py
+  ```
+- 電腦直接控制手機拍照：
+  ```powershell
+  adb forward tcp:5760 tcp:5760
+  .venv\Scripts\python.exe ground_station\ground_station_camera_control.py status
+  .venv\Scripts\python.exe ground_station\ground_station_camera_control.py start
+  ```
+- 執行 Python 單元測試（含上傳、MAVLink、飛控判定、設定）：
+  ```powershell
+  python -m unittest discover -s tests -v
+  ```
 
 ---
 

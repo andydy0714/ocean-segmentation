@@ -329,7 +329,8 @@ adb install -r android\app\build\outputs\apk\debug\app-debug.apk
   ```
   健康檢查：`http://<IP:port>/health` 回傳 `OK`。
 - 伺服器日誌直接看執行腳本的 PowerShell 視窗（每行有時間戳，例如 `[GET] /health ... -> 200 OK`、`[UPLOAD OK] saved=... elapsed_ms=...`）；App 端日誌在 `Android/data/com.ocean.segmentation/files/capture_log.txt`，或用 `adb logcat -s OceanSegUpload` 查看（含 `upload OK ... elapsed_ms=...`、`health test ...`）。手機端 `elapsed_ms` 是端到端總上傳時間，伺服器端 `elapsed_ms` 是接收檔案時間。
-- 手機與電腦經 Doodle Labs radio 連線時：手機 USB Ethernet 靜態 IP `10.223.0.150/16`、gateway `10.223.0.1`，PC Ethernet `10.223.0.10/16`；手機需關閉 Wi-Fi/行動數據，Android 17 允許「區域網路」權限。App 上傳失敗會重試 3 次並記錄於 `capture_log.txt`（`upload OK` / `upload failed` / `upload GIVE UP`）。
+- 手機與電腦經 Doodle Labs radio 連線時：手機 USB Ethernet 靜態 IP `10.223.0.150/16`、gateway `10.223.0.1`，PC Ethernet `10.223.0.10/16`；兩者同在 `10.223.0.0/16` 網段才能直接通訊，手機需關閉 Wi-Fi/行動數據，Android 17 允許「區域網路」權限。App 上傳失敗會重試 3 次並記錄於 `capture_log.txt`（`upload OK` / `upload failed` / `upload GIVE UP`）。
+- 沒有 radio 時：手機與 PC 連同一個 Wi-Fi，把上傳伺服器改成 PC 的 Wi-Fi IP:8000（或在 USB adb 下用 `adb reverse tcp:8000 tcp:8000`、位址暫填 `127.0.0.1:8000`）即可完整測試 `/health` 與上傳；測完記得改回 `10.223.0.10:8000`。
 
 #### 停止
 - 主頁按「停止相機拍照」，或由飛控/MAVLink/通知停止。
@@ -373,14 +374,15 @@ adb install -r android\app\build\outputs\apk\debug\app-debug.apk
 - 預設 baud 57600（SharedPreferences `fc_serial_baud`）；飛控參數 `SERIALx_PROTOCOL=2`、`SERIALx_BAUD` 要一致（TELEM 常見 57600，USB CDC 常見 115200）。
 - 若要同時充電，需支援 OTG+充電的 Hub，或改用無線充電；不要用普通被動 Y 分線器。
 
-#### 2. TCP client 接 SITL / 網路飛控
-- 在 App 私有目錄 `files/fc_tcp.txt` 寫入 `電腦IP:5762`，或設定 prefs `fc_tcp_host` / `fc_tcp_port`。
+#### 2. TCP client 接 SITL / 網路飛控 / USB_DEV radio
+- 在 App 私有目錄 `files/fc_tcp.txt` 寫入 `電腦IP:5762`，或設定 prefs `fc_tcp_host` / `fc_tcp_port`（目前無設定 UI）。
 - 手機模擬器未設定時預設連 `10.0.2.2:5760`。
-- Android 17 需允許「區域網路」權限。
+- 手機用 USB-C 接 Doodle Labs BRK400 USB_DEV（USB Ethernet）時也是走這條 TCP 路徑；USB_DEV 不是 USB serial，不會出現 USB serial 權限視窗。但飛控 MAVLink 必須由 PC／companion computer／序列轉 IP gateway 提供 TCP endpoint（例如 `10.223.0.10:5762`）；radio 本身不會把飛控序列資料自動轉成 TCP。沒有 radio 時可用同 Wi-Fi 區網或 Docker SITL 測試。
+- Android 17 仍需允許「區域網路」權限。
 - 寫完 `fc_tcp.txt` 要重啟無障礙服務才會重新讀取。
 
 #### 3. 手機 TCP server（電腦直接連手機）
-- 手機監聽 `0.0.0.0:5760`；可用 `adb forward tcp:5760 tcp:5760` 或區網連線。
+- 手機監聽 `0.0.0.0:5760`；可用 `adb forward tcp:5760 tcp:5760` 或區網連線；經 radio 時 PC 可連手機 USB Ethernet IP `10.223.0.150:5760`。
 - System ID 1、Component ID 100（camera）。
 - 命令：
   - 開始：`MAV_CMD_IMAGE_START_CAPTURE (2000)`

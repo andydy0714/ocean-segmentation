@@ -285,7 +285,8 @@ android/
 
 #### MAVLink 傳輸
 1. **TCP server（手機監聽 0.0.0.0:5760）**
-   - 供電腦地面站 / 模擬飛控直接連線（可經 `adb forward tcp:5760 tcp:5760`）。
+   - 供電腦地面站 / 模擬飛控直接連線（可經 `adb forward tcp:5760 tcp:5760`；走 radio 時 PC 連手機 USB Ethernet IP `10.223.0.150:5760`）。
+   - 收到非相機 `HEARTBEAT`／`GLOBAL_POSITION_INT` 時也會更新 `FlightController` 的 armed/高度與自動拍照判定。
    - 支援每個 client 一個執行緒，送 `HEARTBEAT`（MAV_TYPE_CAMERA）與 `STATUSTEXT` 狀態。
    - 接收命令：
      - `MAV_CMD_IMAGE_START_CAPTURE (2000)` → ACK + 觸發拍照
@@ -295,15 +296,17 @@ android/
      ```text
      CAP RUN=0/1 PRO=0..3 CAM=0/1 N=張數 ERR=0/1
      ```
-2. **TCP client（連飛控 / SITL）**
-   - 目標來源：App 私有目錄 `files/fc_tcp.txt`（內容 `host:port` 或 `host`），否則 prefs `fc_tcp_host` / `fc_tcp_port`；模擬器若沒設定會自動用 `10.0.2.2:5760`。
+2. **TCP client（連飛控 / SITL / USB_DEV radio 路徑）**
+   - 目標來源：App 私有目錄 `files/fc_tcp.txt`（內容 `host:port` 或 `host`），否則 prefs `fc_tcp_host` / `fc_tcp_port`；模擬器若沒設定會自動用 `10.0.2.2:5760`。目前無 UI，需 adb/預寫檔，改完重啟無障礙服務。
    - 使用 `StreamMavlinkParser` 解析 v1/v2 MAVLink。
    - 收到飛控 heartbeat 後送出 `REQUEST_DATA_STREAM`（4Hz）。
-   - 只解析 `HEARTBEAT`、`VFR_HUD`（忽略，因 alt 是 AMSL）、`GLOBAL_POSITION_INT.relative_alt`。
-   - 目前尚未解析來自飛控的 `COMMAND_LONG`，也未在此路徑回 `COMMAND_ACK` / 定期 HEARTBEAT。
+   - 解析 `HEARTBEAT`、`GLOBAL_POSITION_INT.relative_alt`（`VFR_HUD` AMSL 忽略）、`COMMAND_LONG`；與 `CommandHandler` 共用，會回 `COMMAND_ACK` / `STATUSTEXT`。目前尚未定期送 HEARTBEAT 給飛控。
+   - 手機接 Doodle Labs BRK400 USB_DEV 時走 USB Ethernet → radio → Mesh；只要 PC/companion computer/序列轉 IP gateway 提供 TCP MAVLink endpoint（例如 `10.223.0.10:5762`），即可用同一路徑讀 heartbeat/armed。
+   - Android 17 需 `ACCESS_LOCAL_NETWORK` 權限；USB_DEV 是 USB 網卡，不會觸發 USB serial 權限對話框。
 3. **USB Host serial（真飛控）**
    - `UsbSerialBridge` 註冊 USB 廣播，使用 `UsbSerialProber.getDefaultProber()` 探測 CDC ACM / FTDI / CP2102 / CH340 等。
-   - 第一次接上需允許 USB 權限。
+   - USB_DEV（USB Ethernet）不會被當成 USB serial，log 會顯示 `USB serial: no supported device`，這是正常現象；走網路請用 TCP client。
+   - 第一次接上 USB serial 需允許 USB 權限。
    - baud 由 `SettingsGateway` 讀取 `fc_serial_baud`，預設 `57600`。
    - 讀到 bytes 轉 hex → `MavlinkGateway.feedHex()` → Python `StreamMavlinkParser("usb-serial")`。
    - Python TX bytes 轉 hex → `MavlinkGateway.takeTxHex()` → USB 寫回。
@@ -458,7 +461,8 @@ adb shell run-as com.ocean.segmentation cat shared_prefs/auto_capture_50mp_prefs
    - 專業模式 RAW 開啟時會輸出 DNG（8160×6120，130～200MB/張）；若需要 JPG，可在專業模式設定關閉 RAW（若系統支援）。
    - DNG 辨識依賴檔案內嵌 JPEG 預覽（IFD0/SubIFD）；若該 DNG 沒有可用預覽，會跳過辨識並在 log 註記，但仍保留原 DNG 與容量管理。若需要完整 50MP 畫框輸出，建議專業模式關閉 RAW 使用 50MP JPG，或確認 DNG 預覽尺寸足夠。
 3. **自動上傳**
-   - 手機需連上可達 PC（預設 `10.223.0.10`）的網路（Wi-Fi 或 USB Ethernet → Doodle Labs radio），PC 需手動執行 `ground_station/photo_upload_server.py`（預設監聽 8000，可用 `--port` 修改，App 設定要填相同 IP:port）；Android 17 需允許「區域網路」權限。
+   - 手機需連上可達 PC（預設 `10.223.0.10`）的網路（Wi-Fi 或 USB Ethernet → Doodle Labs radio），PC 需手動執行 `ground_station/photo_upload_server.py`（預設監聽 8000，可用 `--port` 修改，App 設定以 IP、port 兩欄填寫相同位址）；Android 17 需允許「區域網路」權限。
+   - 沒有 radio 時可用同一 Wi-Fi 區網：手機 Wi-Fi IP 與 PC 區網 IP 同網段，App 上傳伺服器改成 PC 的 Wi-Fi IP:8000 即可測試完整 GET/POST；若用 USB 連 PC 不想改 Wi-Fi，可用 `adb reverse tcp:8000 tcp:8000`，App 位址暫填 `127.0.0.1:8000`（測完改回 `10.223.0.10:8000`）。
    - 上傳佇列為 App 行程內背景執行緒；若 App 程序被系統殺掉，尚未完成的佇列不會續傳。
    - 自動上傳只傳辨識結果圖片，不上傳 JSON、`.timing` 或原始 DNG（除非日後把 DNG 加入上傳佇列；伺服器已支援任意格式與單檔 512MB）。
 4. **1 秒 RAW 50MP 長時間拍攝**

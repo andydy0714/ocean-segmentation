@@ -5,7 +5,7 @@
 - 以 **YOLO11n-OBB（旋轉框）** 辨識海洋畫面中的魚、船、鳥、漁網與其他物件。
 - 訓練、資料處理、推論集中在 `pipeline/`。
 - Android App 以 NCNN 在手機本機推論，並整合 Samsung 原廠相機 50MP 專業模式自動拍照。
-- 透過 MAVLink（USB serial / Wi-Fi TCP）與真實飛控或 ArduPilot SITL 模擬飛控整合。
+- 透過 MAVLink（USB serial / Wi-Fi TCP / USB_DEV USB Ethernet 經 Doodle Labs radio 的 TCP）與真實飛控或 ArduPilot SITL 模擬飛控整合。
 - 地面站與模擬工具放在 `ground_station/`。
 
 ---
@@ -24,12 +24,17 @@
 - Camera2 背景自動拍照（「自動拍照」按鈕）。
 - Samsung 原廠相機自動化（「相機拍照」按鈕）：
   - 自動點「更多」→「專業」→ 驗證專業模式 → 定時按快門。
-  - 支援 50MP JPEG 與 RAW(DNG) 拍攝結果。
+  - 專業模式解析度若因相機重啟退回 12MP（`BACK_CAMERA_PRO_PICTURE_SIZE_NORMAL`），會自動點一下解析度按鈕切回 50MP（`HIGH`）後才按快門。
+  - 支援 50MP JPEG 與 RAW(DNG) 拍攝結果；DNG 會擷取內嵌 JPEG 預覽接續辨識。
   - 拍照前容量管理：本服務管理照片 > **190GiB** 或剩餘空間 < **5GiB** 時，隨機刪除舊照片。
   - 拍照後 EXIF 方向正規化（DNG 不任意改寫 EXIF）。
+  - 新拍的 50MP 照片預設會背景辨識，結果存入 `prev_image` / `seg_image`（不再保存 JSON）。
+- 辨識結果自動上傳（選填）：
+  - 設定頁可填上傳伺服器 IP 與 port（預設 `10.223.0.10:8000`），可測試 `GET /health`。
+  - 新辨識結果以 Python `ocean_app/upload.py`（HTTP POST `/upload`）送到地面站 `photo_upload_server.py`，背景佇列、失敗重試 3 次，記錄手機端 `elapsed_ms`。
 - 飛控整合：
   - USB Host serial（原生 USB CDC 或 FTDI/CP2102/CH340 USB-to-UART）。
-  - TCP client（連 Docker SITL / 網路飛控）。
+  - TCP client（連 Docker SITL / 網路飛控 / USB_DEV USB Ethernet 經 radio 可達的 TCP MAVLink endpoint）。
   - 接收 `HEARTBEAT`、`GLOBAL_POSITION_INT`，判定解鎖/上鎖/降落。
   - `armed=true` 解鎖電機即開始計時，經過「解鎖電機之後多久開始拍照」設定後自動拍照（可選 1 秒、10 秒、1/5/10/20/30 分鐘）。
   - 實際飛過（高度曾達 1m）後降到 `<=0.5m`，或上鎖 `armed=false` 持續 1 秒，會停止拍照。
@@ -44,6 +49,7 @@
 ### 地面站與模擬（`ground_station/`）
 - 電腦透過 adb forward 直接控制手機拍照開始/停止/查狀態。
 - 電腦模擬飛控送出 heartbeat/高度。
+- `photo_upload_server.py`：接收手機 App 自動上傳的辨識結果圖片（預設 port 8000，可用 `--port` 修改，含時間戳日誌，存到 `uploads/`）。
 - Docker ArduPilot SITL 一鍵測試腳本：不需 adb forward，手機透過 Wi-Fi 當 TCP client 連 SITL，完整模擬 EKF → GUIDED → 解鎖 → 起飛 → 盤旋 → RTL → 上鎖，自動驗證手機拍照。
 
 ---
@@ -229,7 +235,7 @@ Docker SITL 一鍵測試（手機與電腦同 Wi-Fi）：
 7. 拍照前容量管理：
    - 本服務追蹤的照片總量 > **190GiB** 或剩餘空間 < **5GiB** 時，從舊照片中排除最新 3 張與 30 秒內檔案後隨機刪除，最多嘗試 30 次。
 8. 若專業模式開啟 RAW，Samsung 會輸出約 130～200MB 的 DNG；App 支援 DNG 解析寬高並判定 50MP，但不會改寫 DNG 的 EXIF。開啟自動辨識時會擷取 DNG 內嵌 JPEG 預覽接續辨識（找不到預覽則記錄 log 跳過），辨識結果與選圖／自動拍照共用同一儲存與自動上傳流程。
-9. 自動上傳（可選）：設定開啟後，三個辨識入口的新結果圖以 HTTP POST 送到 PC 的 `ground_station/photo_upload_server.py`（預設 port 8000，可用 `--port` 修改，存 `uploads/`，單檔上限 512MB）；手機端可在設定填寫上傳伺服器位址 `IP:port` 並按「測試連線」（GET /health）。手機經 Doodle Labs radio 時使用 USB Ethernet `10.223.0.150/16`，PC 為 `10.223.0.10/16`。
+9. 自動上傳（可選）：設定開啟後，三個辨識入口的新結果圖以 HTTP POST 送到 PC 的 `ground_station/photo_upload_server.py`（預設 port 8000，可用 `--port` 修改，存 `uploads/`，單檔上限 512MB）；手機端可在設定以 IP、port 兩欄填寫上傳伺服器位址並按「測試連線」（GET /health）。手機經 Doodle Labs radio 時使用 USB Ethernet `10.223.0.150/16`，PC 為 `10.223.0.10/16`，手機與 PC 同在 `10.223.0.0/16` 網段；沒有 radio 時可改連同 Wi-Fi 區網的 PC IP 做相同上傳測試。
 
 ### 飛控狀態機
 - 解鎖電機 `armed=true` 即開始計時（不要求高度）。
@@ -246,13 +252,15 @@ Docker SITL 一鍵測試（手機與電腦同 Wi-Fi）：
   - 原生 USB CDC：插上後允許 Android USB 權限。
   - 飛控 TELEM UART：需 USB-to-UART（FTDI/CP2102/CH340，3.3V 邏輯），TX↔RX、RX↔TX、GND↔GND，通常不接 VCC。
   - 預設 baud 57600（SharedPreferences `fc_serial_baud`）。
-- **TCP client**（Docker SITL / 網路飛控）：
-  - `files/fc_tcp.txt` 寫入 `電腦IP:5762`，或 prefs `fc_tcp_host` / `fc_tcp_port`。
+- **TCP client**（Docker SITL / 網路飛控 / USB_DEV radio 路徑）：
+  - `files/fc_tcp.txt` 寫入 `電腦IP:5762`，或 prefs `fc_tcp_host` / `fc_tcp_port`（目前無設定 UI，需 adb 或預先寫入；改完重啟無障礙服務）。
   - Android 17 需 `ACCESS_LOCAL_NETWORK` 執行期權限。
-  - 手機與電腦同 Wi-Fi；Docker SITL 5760 留給控制端、5762 給手機第二連線。
+  - 手機與電腦同 Wi-Fi，或手機接 Doodle Labs BRK400 USB_DEV（USB Ethernet）經 radio 到 PC；Docker SITL 5760 留給控制端、5762 給手機第二連線。
+  - USB_DEV 是 USB 網卡不是 USB serial，因此不會觸發 App 的 USB serial 權限；但飛控 MAVLink 必須由電腦/companion computer/序列轉 IP gateway 提供成 TCP endpoint（radio 本身不解析 MAVLink）。
 - **TCP server**（電腦地面站直接控制手機）：
-  - 手機監聽 `0.0.0.0:5760`，computer 可用 `adb forward tcp:5760 tcp:5760` 連線。
+  - 手機監聽 `0.0.0.0:5760`，電腦可用 `adb forward tcp:5760 tcp:5760` 連線；走 radio 時 PC 可連手機 USB Ethernet IP `10.223.0.150:5760`（需同網段與區域網路權限）。
   - 支援 `MAV_CMD_IMAGE_START_CAPTURE (2000)`、`MAV_CMD_IMAGE_STOP_CAPTURE (2001)`、自訂狀態查詢 `31000`，回覆 `STATUSTEXT: CAP RUN=.. PRO=.. CAM=.. N=.. ERR=..`。
+  - 手機在 port 5760 收到非相機 `HEARTBEAT` / `GLOBAL_POSITION_INT` 時也會更新 armed/高度與自動拍照判定。
 
 ### 目前限制
 - **地面站 → 飛控 → 手機** 尚未完整打通：`MavlinkServer` 與 `StreamMavlinkParser` 已共用 `CommandHandler`，USB/TCP 飛控路徑現在也能解析 `COMMAND_LONG`（2000/2001/31000）並回 `COMMAND_ACK` / `STATUSTEXT`；但仍缺手機定期送 HEARTBEAT、飛控端 MAVLink routing/Lua 設定與地面站改連飛控的腳本。
