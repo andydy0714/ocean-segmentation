@@ -3,6 +3,7 @@ package com.ocean.segmentation;
 import android.app.Activity;
 import android.content.Context;
 import android.os.Bundle;
+import android.text.InputFilter;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
@@ -100,22 +101,60 @@ public class AutoRecognizeSettingsActivity extends Activity {
                 + "ground_station/photo_upload_server.py，可用 --port 指定相同 port，檔案存到 "
                 + "ground_station/uploads。上傳失敗會自動重試 3 次並記錄於 capture_log.txt。"));
 
-        // 上傳伺服器位址輸入（IP:port），修改後下一個上傳請求立即套用
+        // 上傳伺服器位址輸入：分成 IP 與 port 兩個欄位，中間冒號固定不可修改
         TextView serverLabel = new TextView(this);
-        serverLabel.setText("上傳伺服器位址（IP:port）");
+        serverLabel.setText("上傳伺服器位址（IP : port）");
         serverLabel.setTextSize(15);
         serverLabel.setTextColor(0xFF222222);
         serverLabel.setPadding(0, 4, 0, 4);
         root.addView(serverLabel);
 
-        final EditText serverInput = new EditText(this);
-        serverInput.setSingleLine(true);
-        serverInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        serverInput.setTextSize(16);
-        serverInput.setHint(AppPreferences.DEFAULT_UPLOAD_SERVER);
-        serverInput.setText(PhotoUploadManager.getServerAddress(this));
-        root.addView(serverInput, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        // 從預設值與目前儲存位址拆出 IP / port，填入兩個輸入欄
+        String defaultServer = AppPreferences.DEFAULT_UPLOAD_SERVER;
+        int defaultSep = defaultServer.lastIndexOf(':');
+        String initialHost = defaultSep > 0 ? defaultServer.substring(0, defaultSep) : defaultServer;
+        String initialPort = defaultSep > 0 ? defaultServer.substring(defaultSep + 1) : "8000";
+        String currentServer = PhotoUploadManager.getServerAddress(this);
+        int curSep = currentServer.lastIndexOf(':');
+        if (curSep > 0 && curSep < currentServer.length() - 1) {
+            initialHost = currentServer.substring(0, curSep);
+            initialPort = currentServer.substring(curSep + 1);
+        }
+
+        LinearLayout serverRow = new LinearLayout(this);
+        serverRow.setOrientation(LinearLayout.HORIZONTAL);
+        serverRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        final EditText hostInput = new EditText(this);
+        hostInput.setSingleLine(true);
+        hostInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        hostInput.setTextSize(16);
+        hostInput.setHint("10.223.0.10");
+        hostInput.setText(initialHost);
+        serverRow.addView(hostInput, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 2f));
+
+        // 固定冒號分隔符號，避免使用者少打或誤刪
+        TextView colonView = new TextView(this);
+        colonView.setText(":");
+        colonView.setTextSize(20);
+        colonView.setTextColor(0xFF222222);
+        colonView.setGravity(Gravity.CENTER);
+        int colonPad = Math.round(8 * getResources().getDisplayMetrics().density);
+        colonView.setPadding(colonPad, 0, colonPad, 0);
+        serverRow.addView(colonView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        final EditText portInput = new EditText(this);
+        portInput.setSingleLine(true);
+        portInput.setInputType(InputType.TYPE_CLASS_NUMBER);
+        portInput.setFilters(new InputFilter[]{new InputFilter.LengthFilter(5)});
+        portInput.setTextSize(16);
+        portInput.setHint("8000");
+        portInput.setText(initialPort);
+        serverRow.addView(portInput, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        root.addView(serverRow);
 
         final TextView serverStatus = new TextView(this);
         serverStatus.setTextSize(13);
@@ -145,14 +184,14 @@ public class AutoRecognizeSettingsActivity extends Activity {
             // 驗證並儲存目前輸入的上傳伺服器位址。
             @Override
             public void onClick(View v) {
-                saveServerAddress(serverInput, serverStatus);
+                saveServerAddress(hostInput, portInput, serverStatus);
             }
         });
         testServerBtn.setOnClickListener(new View.OnClickListener() {
             // 先驗證儲存位址，再於背景執行緒 GET /health 測試連線。
             @Override
             public void onClick(View v) {
-                if (!saveServerAddress(serverInput, serverStatus)) return;
+                if (!saveServerAddress(hostInput, portInput, serverStatus)) return;
                 testServerBtn.setEnabled(false);
                 serverStatus.setTextColor(0xFF666666);
                 serverStatus.setText("測試連線中...");
@@ -209,18 +248,25 @@ public class AutoRecognizeSettingsActivity extends Activity {
         return row;
     }
 
-    // 驗證並儲存伺服器輸入欄；格式錯誤顯示紅字且不覆蓋舊設定
-    private boolean saveServerAddress(EditText serverInput, TextView serverStatus) {
-        String normalized = PhotoUploadManager.normalizeServerAddress(
-                serverInput.getText().toString());
+    // 驗證並儲存 IP / port 兩欄；兩欄都留空恢復預設，格式錯誤顯示紅字且不覆蓋舊設定
+    private boolean saveServerAddress(EditText hostInput, EditText portInput,
+                                      TextView serverStatus) {
+        String host = hostInput.getText().toString().trim();
+        String port = portInput.getText().toString().trim();
+        String combined = (host.isEmpty() && port.isEmpty()) ? "" : (host + ":" + port);
+        String normalized = PhotoUploadManager.normalizeServerAddress(combined);
         if (normalized == null) {
             serverStatus.setTextColor(0xFFD32F2F);
-            serverStatus.setText("格式錯誤：請使用 IP:port，例如 "
-                    + AppPreferences.DEFAULT_UPLOAD_SERVER + "（留空恢復預設）");
+            serverStatus.setText("格式錯誤：請分別輸入 IP 與 port（1–65535），例如 "
+                    + "10.223.0.10 : 8000（兩欄都留空恢復預設）");
             return false;
         }
         AppPreferences.setUploadServer(this, normalized);
-        serverInput.setText(normalized);
+        int sep = normalized.lastIndexOf(':');
+        if (sep > 0) {
+            hostInput.setText(normalized.substring(0, sep));
+            portInput.setText(normalized.substring(sep + 1));
+        }
         serverStatus.setTextColor(0xFF2E7D32);
         serverStatus.setText("已儲存，上傳位址："
                 + PhotoUploadManager.getBaseUrl(normalized) + "/upload");

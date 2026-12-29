@@ -319,7 +319,7 @@ adb install -r android\app\build\outputs\apk\debug\app-debug.apk
 ### 「啟用自動上傳」（地面站電腦接收）
 - 位置：設定 → 自動辨識設定 →「啟用自動上傳」開關（預設關閉）。
 - 開啟後，「選擇圖片」、「自動拍照」、「相機拍照」三個入口只要產生新的辨識結果圖，就會在背景嘗試上傳到設定的伺服器位址 `http://<IP:port>/upload?name=<檔名>`（預設 `10.223.0.10:8000`）；只傳辨識結果圖片，不上傳 JSON、`.timing` 或原始 DNG。上傳佇列本身不限制格式（jpg/png/dng 等皆可，伺服器單檔上限 512MB）。
-- 同頁下方可修改「上傳伺服器位址（IP:port）」：按「儲存位址」驗證並儲存，留空恢復預設；按「測試連線」會先儲存再送 `GET /health` 確認連線。
+- 同頁下方可修改上傳伺服器位址：分成 **IP** 與 **port** 兩欄輸入，中間冒號固定；按「儲存位址」驗證並儲存，兩欄都留空恢復預設；按「測試連線」會先儲存再送 `GET /health` 確認連線。
 - 電腦端需手動啟動接收伺服器（存到 `ground_station/uploads/`）：
   ```powershell
   python ground_station\photo_upload_server.py
