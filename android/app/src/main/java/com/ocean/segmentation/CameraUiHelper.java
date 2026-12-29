@@ -71,6 +71,73 @@ public final class CameraUiHelper {
         return hasProControl(root, 0, new int[]{0});
     }
 
+    // 尋找專業模式解析度按鈕（Samsung One UI：
+    // text=BACK_CAMERA_PRO_PICTURE_SIZE_HIGH/NORMAL、content-desc=解析度）
+    public static AccessibilityNodeInfo findResolutionButton(AccessibilityService service) {
+        AccessibilityNodeInfo root = getCameraRoot(service);
+        if (root == null) return null;
+        return findResolutionNode(root, 0, new int[]{0});
+    }
+
+    // 遞迴尋找專業模式解析度按鈕節點。
+    private static AccessibilityNodeInfo findResolutionNode(AccessibilityNodeInfo node,
+                                                            int depth, int[] visited) {
+        if (node == null || depth > 30 || visited[0] > 2500) return null;
+        visited[0]++;
+        String text = node.getText() != null ? node.getText().toString().trim() : "";
+        String desc = node.getContentDescription() != null
+                ? node.getContentDescription().toString().trim() : "";
+        String id = node.getViewIdResourceName() != null
+                ? node.getViewIdResourceName() : "";
+        boolean isResolutionNode = text.contains("PICTURE_SIZE_HIGH")
+                || text.contains("PICTURE_SIZE_NORMAL")
+                || (desc.contains("解析度") && id.contains("quick_setting_button"));
+        if (isResolutionNode && isLabelUsable(node)) return node;
+        int count = node.getChildCount();
+        for (int i = 0; i < count; i++) {
+            try {
+                AccessibilityNodeInfo child = node.getChild(i);
+                AccessibilityNodeInfo found = findResolutionNode(child, depth + 1, visited);
+                if (found != null) return found;
+            } catch (Exception ignored) {
+            }
+        }
+        return null;
+    }
+
+    // 判斷專業模式目前解析度：1=50MP(HIGH)、0=12MP(NORMAL)、-1=無法判斷
+    public static int getProResolutionState(AccessibilityService service) {
+        AccessibilityNodeInfo node = findResolutionButton(service);
+        if (node == null) return -1;
+        String text = node.getText() != null ? node.getText().toString() : "";
+        if (text.contains("PICTURE_SIZE_HIGH")) return 1;
+        if (text.contains("PICTURE_SIZE_NORMAL")) return 0;
+        // 後備：掃描子節點是否顯示 50M / 12M 文字
+        String labels = collectSubtreeLabels(node, 0, new int[]{0});
+        String upper = labels.toUpperCase(Locale.US);
+        if (upper.contains("50M") || upper.contains("50MP")) return 1;
+        if (upper.contains("12M") || upper.contains("12MP")) return 0;
+        return -1;
+    }
+
+    // 收集子樹內文字（用於解析度按鈕標籤的後備判斷）。
+    private static String collectSubtreeLabels(AccessibilityNodeInfo node, int depth,
+                                               int[] visited) {
+        if (node == null || depth > 6 || visited[0] > 60) return "";
+        visited[0]++;
+        StringBuilder sb = new StringBuilder();
+        String text = node.getText() != null ? node.getText().toString().trim() : "";
+        if (!text.isEmpty()) sb.append(text).append(' ');
+        int count = node.getChildCount();
+        for (int i = 0; i < count; i++) {
+            try {
+                sb.append(collectSubtreeLabels(node.getChild(i), depth + 1, visited));
+            } catch (Exception ignored) {
+            }
+        }
+        return sb.toString();
+    }
+
     // 遞迴檢查節點樹是否包含專業模式控制項（避免重複節點）。
     private static boolean hasProControl(AccessibilityNodeInfo node, int depth, int[] visited) {
         if (node == null || depth > 30 || visited[0] > 2500) return false;

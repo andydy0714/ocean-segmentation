@@ -76,6 +76,9 @@ public class CaptureAccessibilityService extends AccessibilityService {
     private volatile boolean running = false;
     private int generation = 0;
     private long nextClickAt = 0;
+    // 專業模式解析度自動切換狀態（NORMAL 12MP -> HIGH 50MP）
+    private long lastResolutionClickAt = 0;
+    private int resolutionRetryCount = 0;
     private long sessionStartAt = 0;
     private long lastSuccessAt = 0;
     private long lastClickAt = 0;
@@ -273,6 +276,8 @@ public class CaptureAccessibilityService extends AccessibilityService {
         pending.clear();
         pollInFlight = false;
         nextClickAt = 0;
+        lastResolutionClickAt = 0;
+        resolutionRetryCount = 0;
         notCameraSince = 0;
         lastPollAt = 0;
         clickSeq = 0;
@@ -485,11 +490,42 @@ public class CaptureAccessibilityService extends AccessibilityService {
             return;
         }
         if (proResult.readyDelayMs > 0) {
-            nextClickAt = now + proResult.readyDelayMs;
+            // 不可覆蓋已排定的拍照間隔（例如非 50MP 重設 proMode 後已把 nextClickAt 往後推）
+            nextClickAt = Math.max(nextClickAt, now + proResult.readyDelayMs);
         }
         if (!proResult.ready) {
             scheduleLoop(400L);
             return;
+        }
+
+        // 專業模式必須是 50MP：Samsung One UI 的解析度按鈕每點一次會在 HIGH(50MP) 與
+        // NORMAL(12MP) 間切換；若目前是 NORMAL 就先點一下切到 50MP，確認 HIGH 前不按快門
+        int resolutionState = CameraUiHelper.getProResolutionState(this);
+        if (resolutionState == 0) {
+            if (now - lastResolutionClickAt >= 800L) {
+                if (resolutionRetryCount >= 3) {
+                    fatalStop("無法將專業模式解析度切換為 50MP，請確認原廠相機專業模式解析度設定");
+                    return;
+                }
+                lastResolutionClickAt = now;
+                resolutionRetryCount++;
+                AccessibilityNodeInfo resolutionButton =
+                        CameraUiHelper.findResolutionButton(this);
+                boolean clicked = resolutionButton != null
+                        && CameraUiHelper.clickLabeledNode(this, resolutionButton);
+                SessionLog.log(this, "resolution NORMAL -> "
+                        + (clicked ? "clicked" : "click failed")
+                        + " to switch 50MP retry=" + resolutionRetryCount);
+                nextClickAt = Math.max(nextClickAt, now + 800L);
+            }
+            scheduleLoop(250L);
+            return;
+        }
+        if (resolutionState == 1) {
+            if (resolutionRetryCount > 0) {
+                SessionLog.log(this, "resolution switched to 50MP (HIGH)");
+                resolutionRetryCount = 0;
+            }
         }
 
         // 超過 90 秒完全沒有成功照片才嘗試重新開啟相機（有 10 秒冷卻）
@@ -647,7 +683,10 @@ public class CaptureAccessibilityService extends AccessibilityService {
                 return;
             }
             proMode.reset();
-            nextClickAt = SystemClock.uptimeMillis() + 2000L;
+            resolutionRetryCount = 0;
+            lastResolutionClickAt = 0;
+            nextClickAt = SystemClock.uptimeMillis()
+                    + Math.max(2000L, CaptureConfig.getIntervalMs(this));
             return;
         }
         wrongFormatCount = 0;
@@ -703,6 +742,8 @@ public class CaptureAccessibilityService extends AccessibilityService {
         cameraForeground = false;
         cameraForegroundAt = 0;
         proMode.reset();
+        resolutionRetryCount = 0;
+        lastResolutionClickAt = 0;
         if (cameraWasForeground) {
             try {
                 performGlobalAction(GLOBAL_ACTION_BACK);
@@ -743,10 +784,12 @@ public class CaptureAccessibilityService extends AccessibilityService {
     // 啟動 Samsung 原廠相機（使用 launch intent，失敗改用指定 Component）。
     private void launchCamera() {
         try {
-            // 重新開啟相機後需要重新點「更多」→「專業」
+            // 重新開啟相機後需要重新點「更多」→「專業」，並重新檢查解析度是否回到 12MP
             cameraForeground = false;
             cameraForegroundAt = 0;
             proMode.reset();
+            resolutionRetryCount = 0;
+            lastResolutionClickAt = 0;
             Intent launch = getPackageManager().getLaunchIntentForPackage(CaptureConfig.CAMERA_PKG);
             if (launch == null) {
                 launch = new Intent();

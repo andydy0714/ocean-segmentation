@@ -215,6 +215,7 @@ android/
      - Stage 3：等 **1200ms** 後驗證專業模式（ISO/EV/快門速度/白平衡/手動對焦/測光等控制項）。
      - Stage 2：已就緒，等 **1200ms** 後才開始按快門。
      - 每階段失敗會重試，最多 8 次後回傳 fatalMessage 讓 Service `fatalStop`。
+   - 專業模式就緒後檢查解析度：若文字為 `BACK_CAMERA_PRO_PICTURE_SIZE_NORMAL`（12MP，常見於相機重啟後），會點一下解析度按鈕切換成 `BACK_CAMERA_PRO_PICTURE_SIZE_HIGH`（50MP），確認 HIGH 前不按快門；連續 3 次仍無法切換才 fatalStop。
    - 超過 90 秒沒有成功照片且距上次重啟 >=10 秒：重啟相機（`restartCameraFresh`）。
    - 到拍照時間：
      - 先透過 `PhotoStorageGateway.prepareForCapture()` 呼叫 Python 容量管理；失敗則 `fatalStop`。
