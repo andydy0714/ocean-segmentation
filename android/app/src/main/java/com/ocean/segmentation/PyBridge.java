@@ -350,4 +350,71 @@ public final class PyBridge {
             return null;
         }
     }
+
+    // ---------- 辨識結果上傳（ocean_app.upload） ----------
+
+    // 呼叫 Python 正規化上傳伺服器位址；格式錯誤回傳 null。
+    public static String uploadNormalizeServer(String input) {
+        try {
+            PyObject result = module("ocean_app.upload")
+                    .callAttr("normalize_server_address", input == null ? "" : input);
+            if (result == null) return null;
+            String value = result.toString();
+            return (value == null || value.isEmpty()) ? null : value;
+        } catch (Exception e) {
+            Log.e(TAG, "uploadNormalizeServer failed", e);
+            return null;
+        }
+    }
+
+    // 取得 Python 目前設定的上傳伺服器位址（IP:port）。
+    public static String uploadGetServerAddress(Context context) {
+        try {
+            PyObject result = module("ocean_app.upload")
+                    .callAttr("get_server_address", context);
+            String value = result == null ? "" : result.toString();
+            return (value == null || value.isEmpty())
+                    ? AppPreferences.DEFAULT_UPLOAD_SERVER : value;
+        } catch (Exception e) {
+            Log.e(TAG, "uploadGetServerAddress failed", e);
+            return AppPreferences.DEFAULT_UPLOAD_SERVER;
+        }
+    }
+
+    // 取得 Python 目前設定下的上傳 URL 前綴。
+    public static String uploadGetUploadEndpoint(Context context) {
+        try {
+            PyObject result = module("ocean_app.upload")
+                    .callAttr("get_upload_endpoint", context);
+            String value = result == null ? "" : result.toString();
+            return (value == null || value.isEmpty())
+                    ? "http://" + AppPreferences.DEFAULT_UPLOAD_SERVER + "/upload" : value;
+        } catch (Exception e) {
+            Log.e(TAG, "uploadGetUploadEndpoint failed", e);
+            return "http://" + AppPreferences.DEFAULT_UPLOAD_SERVER + "/upload";
+        }
+    }
+
+    // 將檔案路徑交給 Python 背景上傳佇列。
+    public static boolean uploadEnqueue(Context context, String path) {
+        try {
+            return module("ocean_app.upload")
+                    .callAttr("enqueue", context, path).toBoolean();
+        } catch (Exception e) {
+            Log.e(TAG, "uploadEnqueue failed", e);
+            return false;
+        }
+    }
+
+    // 呼叫 Python HTTP GET /health 測試連線，回傳結果文字。
+    public static String uploadTestConnection(Context context) {
+        try {
+            PyObject result = module("ocean_app.upload")
+                    .callAttr("test_connection", context);
+            return result == null ? "連線失敗：Python 無回應" : result.toString();
+        } catch (Exception e) {
+            Log.e(TAG, "uploadTestConnection failed", e);
+            return "連線失敗：Python 執行失敗（" + e.getMessage() + "）";
+        }
+    }
 }

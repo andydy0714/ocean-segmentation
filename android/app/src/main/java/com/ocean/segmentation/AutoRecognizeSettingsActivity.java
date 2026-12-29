@@ -95,11 +95,10 @@ public class AutoRecognizeSettingsActivity extends Activity {
                     }
                 }));
         root.addView(makeHint("開啟後，「選擇圖片」、「自動拍照」、「相機拍照」三個入口只要產生新的"
-                + "辨識結果圖，就會在背景嘗試上傳到目前設定的地面站地址（下方可修改 IP:port，"
+                + "辨識結果圖，就會在背景嘗試上傳到目前設定的地面站地址（需要地面站監聽port）。"
                 + "預設 " + AppPreferences.DEFAULT_UPLOAD_SERVER + "；需在電腦手動啟動 "
                 + "ground_station/photo_upload_server.py，可用 --port 指定相同 port，檔案存到 "
-                + "ground_station/uploads）。只上傳辨識後的結果圖片，不上傳 JSON；上傳失敗會"
-                + "自動重試 3 次並記錄於 capture_log.txt。"));
+                + "ground_station/uploads。上傳失敗會自動重試 3 次並記錄於 capture_log.txt。"));
 
         // 上傳伺服器位址輸入（IP:port），修改後下一個上傳請求立即套用
         TextView serverLabel = new TextView(this);

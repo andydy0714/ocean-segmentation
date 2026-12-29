@@ -76,7 +76,7 @@ android/
 │     │  ├─ RecognitionPipeline.java        三個辨識入口共用的儲存/清 JSON/自動上傳流程
 │     │  ├─ StockPhotoRecognizer.java      原廠相機新照片的背景辨識流程
 │     │  ├─ DngPreviewExtractor.java       DNG/TIFF 內嵌 JPEG 預覽擷取（供 DNG 辨識）
-│     │  ├─ PhotoUploadManager.java        辨識結果 HTTP POST 自動上傳與重試
+│     │  ├─ PhotoUploadManager.java        上傳 Java 薄 facade（實際 HTTP 實作見 ocean_app/upload.py）
 │     │  ├─ OceanApp.java                  Application 啟動 Python runtime、前後台回呼
 │     │  ├─ SettingsActivity.java          設定首頁
 │     │  ├─ AutoRecognizeSettingsActivity.java 自動辨識設定
@@ -117,6 +117,7 @@ android/
 │        ├─ mavlink_server.py       手機 TCP 5760 server
 │        ├─ flight_controller.py    飛控狀態機（可注入 clock/settings/logger）
 │        ├─ storage.py              容量管理、DNG 尺寸解析、EXIF 正規化（單一來源）
+│        ├─ upload.py               辨識結果自動上傳（HTTP POST/GET、佇列重試、位址驗證與日誌）
 │        ├─ settings.py             SharedPreferences 名稱/鍵值與讀寫（單一來源）
 │        └─ log.py                  SessionLog/logcat 共用日誌
 ├─ build.gradle.kts
@@ -160,7 +161,7 @@ android/
    - 否則以長邊 1920 解碼（50MP 8160×6120 → `inSampleSize=4` → **2040×1530**）跑 `OceanDetector.detect()`，由 `OverlayRenderer` 畫旋轉框、顯示物件數與各階段耗時；模型輸入仍固定 letterbox 到 1280×1280，模型本身不變。
 5. 結果存入 `prev_image`（主頁滑動歷史）；若開啟「自動辨識儲存」且偵測到物件，另存 `seg_image`。**畫框完成後 JSON 不保存並清除同名舊檔**。
 6. 每張圖的耗時存在對應 `.timing` 檔，左右滑動預覽時上方狀態列同步顯示。
-7. 若開啟「啟用自動上傳」，本次新產生的辨識結果圖（優先 `seg_image`，否則 `prev_image`）會交由 `PhotoUploadManager` 背景 POST 到 `http://<設定IP:port>/upload?name=<檔名>`（預設 `10.223.0.10:8000`），失敗重試 3 次；只傳圖片，不傳 JSON/timing。每次嘗試上傳都會重新讀取目前設定，改位址後下一個請求立即套用。
+7. 若開啟「啟用自動上傳」，本次新產生的辨識結果圖（優先 `seg_image`，否則 `prev_image`）會經由 `PhotoUploadManager` 薄 facade 交給 Python `ocean_app/upload.py` 背景 POST 到 `http://<設定IP:port>/upload?name=<檔名>`（預設 `10.223.0.10:8000`），失敗重試 3 次；只傳圖片，不傳 JSON/timing。HTTP POST/GET、佇列、位址驗證與日誌都在 Python；每次嘗試上傳都會重新讀取目前設定，改位址後下一個請求立即套用。
 
 儲存上限（`ResultStore`）：
 - `seg_image`：超過 50GB 自動刪最舊。
@@ -334,7 +335,7 @@ android/
 ### 設定 → 自動辨識設定
 - 自動辨識：開啟/關閉（關閉時三個入口都只存原圖預覽，不跑模型；相機拍照也只保存原圖）。
 - 自動辨識儲存：辨識到物件時是否自動存 `seg_image`（不再存 JSON）。
-- 啟用自動上傳（預設關）：開啟後三個入口的新辨識結果圖都會嘗試上傳到設定頁的伺服器位址 `http://<IP:port>/upload`（預設 `10.223.0.10:8000`），對應電腦端 `ground_station/photo_upload_server.py`（可用 `--port` 指定 port），檔案存到 `ground_station/uploads/`。上傳佇列不限制圖片格式（含 DNG），但略過 `.json`、`.timing`、`.part`。
+- 啟用自動上傳（預設關）：開啟後三個入口的新辨識結果圖都會嘗試上傳到設定頁的伺服器位址 `http://<IP:port>/upload`（預設 `10.223.0.10:8000`），對應電腦端 `ground_station/photo_upload_server.py`（可用 `--port` 指定 port），檔案存到 `ground_station/uploads/`。上傳佇列與 HTTP 請求由 Python `ocean_app/upload.py` 實作，不限制圖片格式（含 DNG），但略過 `.json`、`.timing`、`.part`。
 - 上傳伺服器位址（IP:port）：可在同頁修改、按「儲存位址」驗證（留空恢復預設），或按「測試連線」先儲存再送 `GET /health` 確認連線；格式錯誤會顯示紅字且不覆蓋舊設定。
 
 ### 設定 → 自動拍照設定（Camera2）
@@ -394,7 +395,7 @@ adb logcat -s AutoCapture50MP OceanSegPy OceanSeg
 - `AutoCapture50MP`：無障礙服務、拍照流程、MAVLink、飛控事件、原廠相機背景辨識與上傳
 - `OceanSegPy`：Python runtime 與 PyBridge 錯誤
 - `OceanSeg`：NCNN 推論、分類器、Camera2
-- `OceanSegUpload`：辨識結果自動上傳（HttpURLConnection）
+- `OceanSegUpload`：Python 辨識結果自動上傳（`ocean_app/upload.py`，HTTP POST `/upload`、GET `/health`）
 
 ### capture_log.txt
 無障礙服務/飛控相關 log 會同時寫入：
