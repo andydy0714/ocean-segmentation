@@ -79,6 +79,11 @@ public class CaptureAccessibilityService extends AccessibilityService {
     // 專業模式解析度自動切換狀態（NORMAL 12MP -> HIGH 50MP）
     private long lastResolutionClickAt = 0;
     private int resolutionRetryCount = 0;
+    // 鏡頭檢查：前置鏡頭自動切回後置、非主廣角 1x 自動切回主鏡頭
+    private long lastCameraSwitchAt = 0;
+    private int cameraSwitchRetry = 0;
+    private long lastLensClickAt = 0;
+    private int lensRetryCount = 0;
     private long sessionStartAt = 0;
     private long lastSuccessAt = 0;
     private long lastClickAt = 0;
@@ -278,6 +283,10 @@ public class CaptureAccessibilityService extends AccessibilityService {
         nextClickAt = 0;
         lastResolutionClickAt = 0;
         resolutionRetryCount = 0;
+        lastCameraSwitchAt = 0;
+        cameraSwitchRetry = 0;
+        lastLensClickAt = 0;
+        lensRetryCount = 0;
         notCameraSince = 0;
         lastPollAt = 0;
         clickSeq = 0;
@@ -498,6 +507,61 @@ public class CaptureAccessibilityService extends AccessibilityService {
             return;
         }
 
+        // 必須使用後置鏡頭：若目前是前置（出現「切換至後置相機」）就先切回後置
+        if (CameraUiHelper.isFrontCameraActive(this)) {
+            if (now - lastCameraSwitchAt >= 1200L) {
+                if (cameraSwitchRetry >= 3) {
+                    fatalStop("相機目前為前置鏡頭，無法自動切換至後置鏡頭");
+                    return;
+                }
+                lastCameraSwitchAt = now;
+                cameraSwitchRetry++;
+                AccessibilityNodeInfo switchRear = CameraUiHelper.findSwitchToRearButton(this);
+                boolean clicked = switchRear != null
+                        && CameraUiHelper.clickLabeledNode(this, switchRear);
+                SessionLog.log(this, "front camera active -> "
+                        + (clicked ? "clicked switch to rear" : "switch click failed")
+                        + " retry=" + cameraSwitchRetry);
+                scheduleLoop(500L);
+                return;
+            }
+            scheduleLoop(300L);
+            return;
+        }
+        if (cameraSwitchRetry > 0) {
+            SessionLog.log(this, "switched to rear camera");
+            cameraSwitchRetry = 0;
+            scheduleLoop(500L);
+            return;
+        }
+
+        // 必須是主廣角 1x 鏡頭（50MP 只在主鏡頭可用）；若發現 1x 鏡頭不是 selected 就點一下
+        AccessibilityNodeInfo wideLens = CameraUiHelper.findMainWideLensButton(this);
+        if (wideLens != null && !CameraUiHelper.isNodeSelected(wideLens)) {
+            if (now - lastLensClickAt >= 800L) {
+                if (lensRetryCount >= 3) {
+                    fatalStop("無法切換至主廣角 1x 鏡頭（50MP 只在主鏡頭可用）");
+                    return;
+                }
+                lastLensClickAt = now;
+                lensRetryCount++;
+                boolean clicked = CameraUiHelper.clickLabeledNode(this, wideLens);
+                SessionLog.log(this, "lens not 1x -> "
+                        + (clicked ? "clicked main wide lens" : "lens click failed")
+                        + " retry=" + lensRetryCount);
+                scheduleLoop(500L);
+                return;
+            }
+            scheduleLoop(300L);
+            return;
+        }
+        if (wideLens != null && lensRetryCount > 0) {
+            SessionLog.log(this, "switched to main wide 1x lens");
+            lensRetryCount = 0;
+            scheduleLoop(400L);
+            return;
+        }
+
         // 專業模式必須是 50MP：Samsung One UI 的解析度按鈕每點一次會在 HIGH(50MP) 與
         // NORMAL(12MP) 間切換；若目前是 NORMAL 就先點一下切到 50MP，確認 HIGH 前不按快門
         int resolutionState = CameraUiHelper.getProResolutionState(this);
@@ -685,6 +749,8 @@ public class CaptureAccessibilityService extends AccessibilityService {
             proMode.reset();
             resolutionRetryCount = 0;
             lastResolutionClickAt = 0;
+            cameraSwitchRetry = 0;
+            lensRetryCount = 0;
             nextClickAt = SystemClock.uptimeMillis()
                     + Math.max(2000L, CaptureConfig.getIntervalMs(this));
             return;
@@ -744,6 +810,8 @@ public class CaptureAccessibilityService extends AccessibilityService {
         proMode.reset();
         resolutionRetryCount = 0;
         lastResolutionClickAt = 0;
+        cameraSwitchRetry = 0;
+        lensRetryCount = 0;
         if (cameraWasForeground) {
             try {
                 performGlobalAction(GLOBAL_ACTION_BACK);
@@ -790,6 +858,8 @@ public class CaptureAccessibilityService extends AccessibilityService {
             proMode.reset();
             resolutionRetryCount = 0;
             lastResolutionClickAt = 0;
+            cameraSwitchRetry = 0;
+            lensRetryCount = 0;
             Intent launch = getPackageManager().getLaunchIntentForPackage(CaptureConfig.CAMERA_PKG);
             if (launch == null) {
                 launch = new Intent();

@@ -218,7 +218,8 @@ android/
      - Stage 3：等 **1200ms** 後驗證專業模式（ISO/EV/快門速度/白平衡/手動對焦/測光等控制項）。
      - Stage 2：已就緒，等 **1200ms** 後才開始按快門。
      - 每階段失敗會重試，最多 8 次後回傳 fatalMessage 讓 Service `fatalStop`。
-   - 專業模式就緒後檢查解析度：若文字為 `BACK_CAMERA_PRO_PICTURE_SIZE_NORMAL`（12MP，常見於相機重啟後），會點一下解析度按鈕切換成 `BACK_CAMERA_PRO_PICTURE_SIZE_HIGH`（50MP），確認 HIGH 前不按快門；連續 3 次仍無法切換才 fatalStop。
+   - 專業模式就緒後先檢查鏡頭：若是前置鏡頭（出現「切換至後置相機」）會自動切回後置；若主廣角 1x 鏡頭未 selected 也會自動點回 1x，避免拍到 3392×2544 等非 50MP 鏡頭畫面。
+   - 接著檢查解析度：若文字為 `BACK_CAMERA_PRO_PICTURE_SIZE_NORMAL`（12MP，常見於相機重啟後），會點一下解析度按鈕切換成 `BACK_CAMERA_PRO_PICTURE_SIZE_HIGH`（50MP），確認 HIGH 前不按快門；連續 3 次仍無法切換才 fatalStop。
    - 超過 90 秒沒有成功照片且距上次重啟 >=10 秒：重啟相機（`restartCameraFresh`）。
    - 到拍照時間：
      - 先透過 `PhotoStorageGateway.prepareForCapture()` 呼叫 Python 容量管理；失敗則 `fatalStop`。
@@ -344,7 +345,7 @@ android/
 
 ### 設定 → 模型設定（第一個）
 - 分類模型門檻：純海分類器 `ocean_gate_224` 的「有物件」機率門檻，預設 `0.01`；低於此值視為純海、跳過完整推論。
-- 辨識模型門檻：YOLO OBB 五類別置信度門檻（fish/boat/bird/other 預設 `0.5`、net 預設 `0.35`），由 JNI `nativeSetClassThresholds` 動態套用。
+- 辨識模型門檻：YOLO OBB 五類別可信度門檻（fish/boat/bird/other 預設 `0.5`、net 預設 `0.35`），由 JNI `nativeSetClassThresholds` 動態套用。
 - 輸入範圍 0～1；非數字、超出範圍或空值不接受並恢復上一個已儲存值；有效輸入失焦／Done 或離開頁面時存入 Python `settings.py`。
 - Java 端 `AppPreferences` 與 `OceanDetector` 啟動/設定變更時讀取 Python 設定並套用門檻。
 

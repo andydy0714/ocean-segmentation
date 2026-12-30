@@ -71,6 +71,71 @@ public final class CameraUiHelper {
         return hasProControl(root, 0, new int[]{0});
     }
 
+    // 尋找「切換至後置相機」按鈕（存在代表目前是前置鏡頭）
+    public static AccessibilityNodeInfo findSwitchToRearButton(AccessibilityService service) {
+        AccessibilityNodeInfo root = getCameraRoot(service);
+        if (root == null) return null;
+        return findNodeByLabels(root, 0, new int[]{0},
+                new String[]{"切換至後置相機", "切換至後置攝像頭", "switch to rear camera"}, null);
+    }
+
+    // 目前是否為前置鏡頭（Samsung 相機切換按鈕顯示「切換至後置相機」）
+    public static boolean isFrontCameraActive(AccessibilityService service) {
+        return findSwitchToRearButton(service) != null;
+    }
+
+    // 尋找主廣角 1x 鏡頭按鈕（content-desc 為「縮放 1」或文字為廣角/1x/W）
+    public static AccessibilityNodeInfo findMainWideLensButton(AccessibilityService service) {
+        AccessibilityNodeInfo root = getCameraRoot(service);
+        if (root == null) return null;
+        return findMainWideLensNode(root, 0, new int[]{0});
+    }
+
+    // 遞迴尋找主廣角 1x 鏡頭節點。
+    private static AccessibilityNodeInfo findMainWideLensNode(AccessibilityNodeInfo node,
+                                                              int depth, int[] visited) {
+        if (node == null || depth > 30 || visited[0] > 2500) return null;
+        visited[0]++;
+        String desc = node.getContentDescription() != null
+                ? node.getContentDescription().toString().trim() : "";
+        String text = node.getText() != null ? node.getText().toString().trim() : "";
+        String id = node.getViewIdResourceName() != null
+                ? node.getViewIdResourceName().toLowerCase(Locale.US) : "";
+        boolean descOneX = desc.equals("縮放 1") || desc.startsWith("縮放 1,")
+                || desc.equals("縮放 1.0") || desc.equalsIgnoreCase("zoom 1")
+                || desc.toLowerCase(Locale.US).startsWith("zoom 1,");
+        boolean textWide = text.equals("廣角") || text.equals("廣角鏡頭")
+                || text.equals("1×") || text.equals("1x") || text.equalsIgnoreCase("W");
+        boolean zoomNode = id.contains("zoom") || desc.contains("縮放") || desc.contains("zoom");
+        if ((descOneX || (textWide && zoomNode)) && isLabelUsable(node)) {
+            return node;
+        }
+        int count = node.getChildCount();
+        for (int i = 0; i < count; i++) {
+            try {
+                AccessibilityNodeInfo found = findMainWideLensNode(
+                        node.getChild(i), depth + 1, visited);
+                if (found != null) return found;
+            } catch (Exception ignored) {
+            }
+        }
+        return null;
+    }
+
+    // 節點本身或上層是否為 selected（Samsung 鏡頭按鈕用 selected 標示目前鏡頭）
+    public static boolean isNodeSelected(AccessibilityNodeInfo node) {
+        AccessibilityNodeInfo cur = node;
+        for (int i = 0; i < 3 && cur != null; i++) {
+            try {
+                if (cur.isSelected()) return true;
+                cur = cur.getParent();
+            } catch (Exception e) {
+                return false;
+            }
+        }
+        return false;
+    }
+
     // 尋找專業模式解析度按鈕（Samsung One UI：
     // text=BACK_CAMERA_PRO_PICTURE_SIZE_HIGH/NORMAL、content-desc=解析度）
     public static AccessibilityNodeInfo findResolutionButton(AccessibilityService service) {
